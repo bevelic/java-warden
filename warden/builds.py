@@ -9,6 +9,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import edition
 from workspace import SKIP, kind
 
 TEST_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*$")
@@ -115,7 +116,7 @@ def build_plan(root, files, risky, suites=()):
         modules.add("tests")
     narrowed = False
     if maven:
-        args = [executable, "-B", "-ntp"]
+        args = [executable, "-B", "-ntp", *edition.maven_args(root, items)]
         # Restrict ordinary multi-module tasks to the reactor subtree and its prerequisites.
         if (
             not broad

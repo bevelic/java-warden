@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="364" viewBox="0 0 1280 364" role="img" aria-labelledby="title description">
+  <title id="title">Java Warden · Java 守望者</title>
+  <desc id="description">从代码改动到本地验证。一枚带有对勾和代码括号的立体盾牌悬在验证平台上。</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".2"><stop stop-color="#081427"/><stop offset="1" stop-color="#102a45"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2=".9" y2="1"><stop stop-color="#ecfffc"/><stop offset=".48" stop-color="#5bffde"/><stop offset="1" stop-color="#17b6af"/></linearGradient>
+    <linearGradient id="face" x1=".05" y1="0" x2=".9" y2="1"><stop stop-color="#125b65"/><stop offset="1" stop-color="#10213f"/></linearGradient>
+    <radialGradient id="halo"><stop stop-color="#15e7cb" stop-opacity=".24"/><stop offset="1" stop-color="#13bcb0" stop-opacity="0"/></radialGradient>
+    <pattern id="grid" width="72" height="40" patternUnits="userSpaceOnUse"><path d="M0 0 72 40M0 40 72 0" stroke="#568ebf" stroke-width=".8" opacity=".25"/></pattern>
+    <linearGradient id="fade"><stop offset=".44" stop-color="white" stop-opacity="0"/><stop offset="1" stop-color="white"/></linearGradient>
+    <mask id="gm"><rect width="1280" height="364" fill="url(#fade)"/></mask>
+  </defs>
+  <rect width="1280" height="364" rx="21" fill="url(#bg)"/>
+  <rect width="1280" height="364" rx="21" fill="url(#grid)" mask="url(#gm)"/>
+  <ellipse cx="984" cy="193" rx="287" ry="182" fill="url(#halo)"/>
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <path d="M70 75h28" stroke="#57eed3" stroke-width="4" stroke-linecap="round"/>
+    <text x="115" y="81" font-size="18" fill="#65efdb" font-weight="700" letter-spacing="4">JAVA 守望者</text>
+    <text x="64" y="176" fill="#f7fbff" font-size="92" font-weight="750" letter-spacing="-4">Java Warden</text>
+    <text x="68" y="235" fill="#d6e6f8" font-size="29" font-weight="500" letter-spacing="1">让 Agent 在交付前完成检查、修复与复验</text>
+    <g font-family="Menlo, Consolas, monospace" font-size="17" fill="#92adc9">
+      <text x="68" y="303">Codex  ·  Claude Code  ·  Kimi  ·  ZCode  ·  OpenCode</text>
+    </g>
+  </g>
+  <g stroke="#54b5d5" fill="none" stroke-width="2" opacity=".68">
+    <path d="m696 216 88-49 116 65m180-43 66-37 67 37m-467 108 52-29 50 28m223-170 91-51 61 34"/>
+    <g fill="#142942"><circle cx="696" cy="216" r="5"/><circle cx="784" cy="167" r="5"/><circle cx="1146" cy="152" r="5"/><circle cx="1213" cy="189" r="5"/><circle cx="798" cy="268" r="5"/><circle cx="1162" cy="75" r="5"/></g>
+  </g>
+  <path d="M810 245 978 162l168 83-168 86z" fill="#0a2239" stroke="#317898" stroke-width="2"/>
+  <path d="M810 228 978 145l168 83-168 86z" fill="#0c3e50" stroke="#55e4d7" stroke-width="2"/>
+  <path d="M850 228 978 164l128 64-128 64z" fill="#123446" stroke="#4997ae"/>
+  <ellipse cx="978" cy="242" rx="67" ry="16" fill="#38f3cd" opacity=".17"/>
+  <path d="M991 40 1081 71v64q0 78-90 123-90-45-90-123V71Z" fill="#0c5767" stroke="#30baaf" stroke-width="3"/>
+  <path d="M978 34 1068 65v64q0 78-90 123-90-45-90-123V65Z" fill="url(#face)" stroke="url(#rim)" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M978 46 900 73v56q0 68 78 110Z" fill="#38f3ce" opacity=".09"/>
+  <g stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="m934 138 31 31 59-65" stroke="#091e35" stroke-width="16" transform="translate(0 6)"/><path d="m934 138 31 31 59-65" stroke="url(#rim)" stroke-width="15"/><path d="m834 93-24 24 24 24m294 72 24 24-24 24" stroke="#ffb570" stroke-width="7"/></g>
+  <g fill="#ffb570"><circle cx="784" cy="167" r="5"/><circle cx="1162" cy="75" r="5"/></g>
+</svg>

@@ -8,6 +8,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parent.parent
 files = [
     "adapters.py",
+    "edition.py",
     "builds.py",
     "checks.py",
     "engine.py",
@@ -27,6 +28,7 @@ with tempfile.TemporaryDirectory(prefix='java-warden-') as folder:
 output = Path(sys.argv[1]) if len(sys.argv) > 1 else root / "local" / "java-warden.pyz"
 output.parent.mkdir(parents=True, exist_ok=True)
 with zipfile.ZipFile(output, "w") as archive:
+    archive.writestr(zipfile.ZipInfo("LICENSE"), (root / "LICENSE").read_bytes())
     for name in files + ["__main__.py"]:
         payload = (
             main.encode()

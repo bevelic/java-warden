@@ -7,6 +7,8 @@ import shlex
 import shutil
 from pathlib import Path
 
+import edition
+
 CLIENTS = {
     "codex": ".agents",
     "claude": ".claude",
@@ -92,6 +94,7 @@ def _load(root):
         ".codex/hooks.json",
         ".claude/settings.local.json",
     }
+    allowed.add(".java-warden/.gitignore")
     allowed.add(".agents/skills/java-warden/agents/openai.yaml")
     allowed.update(d + "/skills/java-warden/SKILL.md" for d in CLIENTS.values())
     for rel in m["files"]:
@@ -117,6 +120,8 @@ def install(
     root: Path, agents: str = "auto", hooks: bool = False, dry_run: bool = False
 ):
     root = _root(root)
+    if (root / edition.OTHER_RUNTIME / "runtime" / "warden.py").is_file():
+        raise ValueError("请先卸载同一项目内的另一版本，避免重复检查")
     selected = _agents(root, agents)
     if not selected:
         return {
@@ -155,10 +160,13 @@ def install(
     skill = source / "SKILL.md"
     if not skill.is_file():
         raise ValueError("Distribution is missing SKILL.md")
+    if edition.PROTECTED:
+        add(".java-warden/.gitignore", b"*\n")
     runtime = [
         source / name
         for name in (
             "adapters.py",
+            "edition.py",
             "builds.py",
             "checks.py",
             "engine.py",

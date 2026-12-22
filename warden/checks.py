@@ -4,7 +4,9 @@ import re
 import xml.etree.ElementTree as ET
 from pathlib import PurePath
 
-RULES = {
+import edition
+
+RULES = edition.RULES | {
     "JAVA.API.ENTITY_BINDING",
     "JAVA.DATA.REQUEST_SORT",
     "JAVA.EXCEPTION.RETURN_FINALLY",
@@ -78,6 +80,8 @@ def check(path, content, profile="general"):
         for m in re.finditer(expression, source, flags):
             emit(rule, m.start(), message, level)
 
+    if edition.PROTECTED:
+        edition.inspect(path, content, code, _mask(content, strings=False), emit)
     if suffix == ".java":
         matches(
             "JAVA.API.ENTITY_BINDING",

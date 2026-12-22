@@ -11,6 +11,7 @@ sys.dont_write_bytecode = True
 
 import adapters
 import checks
+import edition
 import engine
 import workspace as ws
 
@@ -149,6 +150,8 @@ def main():
     args = parser().parse_args()
     installed = HERE.name == "runtime" and HERE.parent.name == ".java-warden"
     root = ws.target(args.project or (HERE.parent.parent if installed else Path.cwd()))
+    if edition.PROTECTED and installed and args.action == "install":
+        raise ValueError("重新安装须使用访问码保护的发行包")
     if args.action == "hook":
         payload = json.loads(sys.stdin.read(1024 * 1024))
         print(
@@ -168,7 +171,7 @@ def main():
             result, code = engine.verify(root, args.run, args.timeout, args.refresh)
     elif args.action in ("install", "configure"):
         selected = {
-            "profile": "general",
+            "profile": edition.PROFILE,
             "block": [],
             "require": [],
             **engine.load(root, "policy.json"),
@@ -208,7 +211,9 @@ def main():
                 engine.save(root, "policy.json", selected)
     elif args.action == "doctor":
         result = adapters.doctor(root)
-        result["policy"] = engine.load(root, "policy.json") or {"profile": "general"}
+        result["policy"] = engine.load(root, "policy.json") or {
+            "profile": edition.PROFILE
+        }
         if result["status"] != "installed":
             code = 2
     else:

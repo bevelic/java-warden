@@ -10,6 +10,7 @@ from pathlib import Path
 import adapters
 import builds
 import checks
+import edition
 import workspace as ws
 
 PROFILES = {
@@ -30,6 +31,7 @@ FOCUS = {
     "review": "按需求差异检查行为、异常、影响范围与回归缺口。只读评审只报明确问题和位置。未经授权不提交、推送或重写历史。",
     "frontend": "比对接口字段、空态、失败态、分页和排序映射。复用已有类型与组件，按项目运行必要的类型或交互验证。",
 }
+FOCUS.update(edition.FOCUS)
 RISK = re.compile(
     r"(?i)(?:authoriz|permission|tenant|password|credential|sensitive|security|"
     r"transactional|/api/|/inc/|controller|@(?:get|post|request)mapping|\bpublic\s+interface\b)"
@@ -116,7 +118,7 @@ def sensitive_change(path, old, new):
 
 def assess(root, snap):
     key, base, files, errors, policy = snap
-    profile = policy.get("profile", "general")
+    profile = policy.get("profile", edition.PROFILE)
     if profile not in PROFILES:
         raise ValueError("未知项目策略")
     result = {
@@ -130,7 +132,7 @@ def assess(root, snap):
     }
     risky = False
     kinds = {ws.kind(name) for name in files}
-    blocked = set(policy.get("block", []))
+    blocked = edition.BLOCK | set(policy.get("block", []))
     for name, token in files.items():
         if token == "unsupported" or ws.kind(name) == "docs":
             continue

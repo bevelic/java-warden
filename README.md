@@ -1,100 +1,142 @@
-# java-warden · Java 守望者
+![Java Warden · Java 守望者。让 Agent 在交付前完成检查、修复与复验。](docs/assets/hero.svg)
 
-给 Agent 一次项目约定。之后只提需求，由当前 Agent 负责设计、实现、排查和复验。守望者在本地选择检查、执行获准的项目测试、读取真实报告，提示哪些问题仍需处理。工具不另起模型，不需要 API Key 或 CI。
+<p align="center">
+  <a href="https://github.com/bevelic/java-warden/actions/workflows/release.yml"><img alt="发布检查" src="https://github.com/bevelic/java-warden/actions/workflows/release.yml/badge.svg"></a>
+  <a href="https://github.com/bevelic/java-warden/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/bevelic/java-warden?color=008a79"></a>
+  <a href="LICENSE"><img alt="公共代码 MIT" src="https://img.shields.io/badge/core-MIT-3264a8"></a>
+  <img alt="Python 3.9+" src="https://img.shields.io/badge/Python-3.9%2B-3264a8">
+</p>
 
-**当前是可运行的本地试用版。** 已有单文件安装包、项目指令、[Skill](warden/SKILL.md)、33 条静态检测、Maven 与 Gradle 的验证入口。自动改代码依靠当前 Agent。客户端若忽略指令或未启用钩子，工具无法控制它的最终答复。真实 Maven 工程样例和 Codex 的技能发现已验证，尚未用五种客户端分别完成真实模型开发任务。
+<p align="center">
+  <a href="#快速安装">快速安装</a> · <a href="#实际效果">实际效果</a> · <a href="#工作流程">工作流程</a> · <a href="docs/07-rules.md">规则目录</a> · <a href="docs/usage.md">命令参考</a> · <a href="CONTRIBUTING.md">参与贡献</a>
+</p>
 
-## 下载与一键安装
+# Java Warden
 
-[最新发行版](https://github.com/bevelic/java-warden/releases/latest) · [下载单文件包](https://github.com/bevelic/java-warden/releases/latest/download/java-warden.pyz) · [安装脚本](install.sh)
+**Java Warden 让编程 Agent 在回复前检查自己的改动。** 你照常提需求，Agent 按项目约定设计和编码，运行必要的回归测试，定位问题、修复并复验。交付时只需告诉你结果，以及仍然没能验证的部分。
 
-在已信任的目标项目根目录运行。需要 Python 3.9+、Git、curl 以及 sha256sum 或 shasum。脚本校验发布包后为当前项目安装，可以在命令末尾添加 `--dry-run` 预览。
+它把项目指令、[Agent Skill](warden/SKILL.md) 和本地检查器装进同一个工程。不额外调用模型，不需要新的 API Key，也不要求业务仓库接入 CI。
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/bevelic/java-warden/main/install.sh | sh -s -- --project "$PWD" --agents auto --hooks
-```
+## 快速安装
 
-已下载包可用 `python3 java-warden.pyz install --project . --agents auto --hooks`。安装时不自动运行项目测试。
+在**已信任的业务项目根目录**打开终端，选择一个版本。需要 Python 3.9+、Git 和 curl。运行 Java 测试时复用工程原有的 JDK 和构建工具。
 
-## 从源码接入
-
-在本仓库运行。需要 Python 3.9+ 和 Git。已在 macOS 验证，示例中的路径换成受信任的业务仓库根目录。首次使用可附加 `--dry-run` 预览。
-
-```sh
-python3 warden/warden.py install --project /path/to/project --agents auto --hooks
-```
-
-已有单文件包时将命令中的 `warden/warden.py` 换成该包路径即可，目标机无需克隆本仓库。用 `python3 tools/package.py` 可在本机生成 `local/java-warden.pyz`。安装只写项目文件和按项目隔离的本地状态，不修改全局客户端配置或构建。建议先在试点工作树使用。
-
-| 客户端 | 项目入口 | 当前交付前保障 |
+| 版本 | 适用场景 | 单文件下载 |
 |---|---|---|
-| Codex | AGENTS.md 与 .agents/skills | 可选 SessionStart 和 Stop。隔离环境中实际发现中文名，仍须客户端信任项目和钩子 |
-| Claude Code | CLAUDE.md 与 .claude/skills | 可选 SessionStart 和 Stop。已验证配置合并与模拟事件 |
-| Kimi Code、ZCode、OpenCode | AGENTS.md 与各自的 .kimi、.zcode、.opencode 下的 skills | 通过指令主动执行，暂未安装原生结束钩子 |
+| **通用版** | 任意 Java 项目。33 条静态检测，可选择分层或模块化项目约定 | [java-warden.pyz](https://github.com/bevelic/java-warden/releases/latest/download/java-warden.pyz) |
+| **Fincone 内部版** | 同一核心，增加 21 条专项检测、内部开发约定和 Wind 构建适配。需要访问码及 Node.js 18+ | [验码下载](docs/fincone.md) |
 
-`auto` 根据 PATH 及项目目录初选。可以明确指定 `--agents codex,claude,kimi,zcode,opencode` 或其中一部分。安装后开启新会话并按客户端提示确认信任。多端共享工程时还需核对兼容目录和同名技能的实际优先级。安装包不会代替用户信任项目。
-
-## 一次小改动
-
-例如「订单价格上限也要包含等于上限的记录」。Agent 先查当前接口的省略语义和边界，补能区分 `<` 与 `<=` 的断言，验证受影响实现，再给出简短结果。它日常使用以下入口。用户无需逐项执行。
+**通用版**
 
 ```sh
-python3 .java-warden/runtime/warden.py plan --focus query
-python3 .java-warden/runtime/warden.py verify --run
+curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh | sh -s -- --project "$PWD" --agents auto --hooks
 ```
 
-- `plan` 按任务选取短提示。支持 architecture、java、build、api、query、database、logging、security、test、review、frontend。已有改动时也列出拟执行的测试。静态报告默认最多展示六条问题，`--json` 返回详情。
-- `verify` 检查工作区，不启动项目构建。`--run` 才允许运行项目包装器或本机 Maven、Gradle，可能下载依赖并执行项目插件。仅限获准的可信构建。项目内安装的脚本也属于需信任的代码。收到只读请求时保持只读。
-- 纯文档不启动 JVM。静态错误优先修复。常规 Java 小改优先匹配同模块的 Test 或 Tests 类，Maven 能识别子模块时选择模块及其前置依赖。未定位测试时扩大到模块或项目。构建、数据库、配置、删除或命中敏感改动时可扩大到 verify 或 check。大范围验证前核对集成测试副作用。
-- 比较运行前后的 XML 报告。必需测试跳过、同名异包或异模块代替、测试数为零、重试不稳定或报告未更新时不能沿用成功。相同工作区、策略、运行时代码、选定环境与测试计划的有效成功记录最多复用 300 秒。`--refresh` 跳过复用，外部数据库、依赖或工具链变化时应使用它。默认超时 300 秒。
-- 结束事件本身不执行构建。收到有效会话起点后，若出现待检查的代码变化或已知失败，会请求原会话继续处理。相同快照只请求一次。缺工具、用户取消、只读或授权不足时应说明限制，不能无限重试。
+**Fincone 内部版**
 
-| 状态与退出码 | 含义与处理 |
+```sh
+curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/bootstrap.py | python3 -I - install --project "$PWD" --agents auto --hooks
+```
+
+首次试用可在命令末尾添加 `--dry-run` 预览。安装只改项目入口和本机状态，不写全局客户端配置。请检查安装产生的文件，按客户端提示确认信任，再开新会话。
+
+> [!TIP]
+> 已下载通用包时，执行 `python3 -I java-warden.pyz install --project . --agents auto --hooks`。如需先审阅代码，可查看[安装脚本](install.sh)、[内部版引导器](bootstrap.py)与[发行文件及摘要](https://github.com/bevelic/java-warden/releases/latest)。
+
+## 实际效果
+
+假设你只告诉 Agent「订单价格等于上限时也应允许通过」。一个能识别该缺陷的测试需要覆盖恰好等于上限的输入。
+
+![价格上限示例。小于条件在 PriceTest.java 第 5 行失败，改成小于等于后 1 个测试通过，相同输入再次检查时复用结果。](docs/assets/boundary.svg)
+
+[可复现的 Maven 样例](tools/smoke_maven.py)实际触发了这次失败，验证器只返回项目内的失败位置和测试计数。样例脚本提供已知修复，日常开发由当前 Agent 修改代码。这个实验验证了检查和复验流程，尚未验证五个客户端都能自主完成修复。
+
+## 工作流程
+
+```mermaid
+flowchart TD
+    A["你提出开发需求"] --> B["Agent 查看项目约定与相关实现"]
+    B --> C["按任务选取规则，修改代码"]
+    C --> D["本地检查最终工作区"]
+    D --> E{"发现需要修复的问题？"}
+    E -->|是| F["Agent 定位原因并修复"]
+    F --> D
+    E -->|否| G{"必要验证是否充分？"}
+    G -->|是| H["交付结果与质量结论"]
+    G -->|能补验| I["执行必要测试或复用有效证据"]
+    I --> D
+    G -->|条件不足| J["说明缺口，停止重复尝试"]
+```
+
+### 如何控制测试和上下文开销
+
+| 本次改动 | 守望者怎样处理 |
 |---|---|
-| checked · 0 | 已启用的机器检查通过。Agent 仍需核对警告、需求行为和未覆盖部分 |
-| repair · 1 | 本次新增阻断项、编译定位或用例失败。修复根因并复验 |
-| incomplete / stale · 2 | 证据不足或验证期间输入变化。先查原因，禁止声称通过 |
-| 错误 · 3 | 运行环境、配置或文件异常。排除后再验。参数语法错误由 argparse 返回 2 |
+| 只改文档 | 不启动 JVM。Agent 检查相关说明和示例 |
+| 修复一个 Java 类 | 优先查找同模块或共享 tests 模块中的目标测试。先处理静态错误，避免已知失败还启动构建 |
+| 修改授权、数据库或构建配置 | 根据实际差异扩大验证范围。核对拒绝路径、数据兼容或受影响的消费者 |
+| 相同输入再次验收 | 五分钟内可复用成功记录。代码、策略或测试计划变化会使原结果失效 |
+| 测试全跳过、必需类没有执行或报告过期 | 标记证据不足，不能仅凭构建退出码宣称通过 |
 
-## 绑定项目约定
+默认只显示前六条问题。项目长文、原始测试输出和完整堆栈不会被检查器自动塞进对话。实际 token 开销取决于宿主 Agent 和任务，项目没有承诺固定节省比例。
 
-默认 `general`。按项目可选择 `layered` 关注分层及查询契约，或 `modular` 关注枚举、持久层与测试命名。一个工作区选一个策略。示例将该项目确认的两条要求升级为阻断，并指定必须实际运行的回归类。测试类名仅为示例。
+### 客户端支持
+
+| 宿主 | 安装内容 | 交付前能力 |
+|---|---|---|
+| Codex | AGENTS.md、.agents/skills | 可选启动与结束钩子。已实测技能发现 |
+| Claude Code | CLAUDE.md、.claude/skills | 可选启动与结束钩子。已验证配置合并和模拟事件 |
+| Kimi Code | AGENTS.md、.kimi/skills | 项目指令和 Skill 引导自主验收 |
+| ZCode | AGENTS.md、.zcode/skills | 项目指令和 Skill 引导自主验收 |
+| OpenCode | AGENTS.md、.opencode/skills | 项目指令和 Skill 引导自主验收 |
+
+`auto` 通过可执行文件和已有项目目录选择客户端。也可指定 `--agents codex,claude`。安装成功仅说明文件就位。钩子需要宿主支持与授权，无法保证客户端一定拦住最终答复。[查看客户端差异](docs/03-clients.md)
+
+## 项目约定与验收
+
+默认 `general` 适合初次试用。`layered` 关注服务职责和查询语义，`modular` 关注枚举、持久化与测试布局。下面的通用版示例将已确认的持久化边界升级为阻断，并指定项目实际存在的回归测试。
 
 ```sh
 python3 .java-warden/runtime/warden.py configure --profile layered \
-  --block JAVA.ARCH.PERSISTENCE_BOUNDARY --block TEST.DISABLED --require PriceTest
+  --block JAVA.ARCH.PERSISTENCE_BOUNDARY --require PriceTest
 ```
 
-`--block` 和 `--require` 可重复且累加，也能在安装时使用。显式 `--clear-blocks` 或 `--clear-requirements` 才会清空对应自定义清单。切换策略前确认规则在新策略下仍适用。策略调整需项目所有者授权，Agent 不得以修改策略绕过失败。
+| 结果 | 如何理解 |
+|---|---|
+| `checked` | 已启用的机器检查通过。仍需核对需求语义与警告 |
+| `repair` | 发现阻断项或失败用例，交回当前 Agent 修复 |
+| `incomplete` / `stale` | 缺少证据或验证过程中发生变化，不能沿用旧结论 |
 
-[检查清单](docs/07-rules.md)标明适用条件与局限。默认阻断直接记录指定凭据变量、POM 语法错误和显式调试断点。其他匹配由 Agent 结合上下文判断。前端目前只有局部静态检测，须另外核对工程 lint、类型与接口契约。Java 文本匹配不能证明真实依赖图、鉴权或运行时脱敏。未找到行为对应测试时，全套构建通过也不能证明需求已满足。
+只有可信项目中获准执行的 `verify --run` 会启动项目构建。检查覆盖 Git 最终工作区，可能包含你尚未提交的其他修改。静态检测无法独立证明鉴权、架构和业务语义。Gradle 目前验证到命令选择与报告解析，前端仅有局部静态提示。[查看实测范围](docs/04-validation.md)
 
-## 状态、范围与撤销
+<details>
+<summary><strong>诊断、切换版本与卸载</strong></summary>
+
+在项目根目录执行。内部版将路径中的 `.java-warden` 换为 `.java-warden-fincone`。
 
 ```sh
-python3 warden/warden.py doctor --project /path/to/project
-python3 warden/warden.py uninstall --project /path/to/project
+python3 .java-warden/runtime/warden.py doctor
+python3 .java-warden/runtime/warden.py uninstall
 ```
 
-- 诊断只确认受管文件，不能代替客户端实际运行。安装写入 .java-warden/runtime、项目指令标记块、各端技能及所选钩子。钩子涉及 .codex/hooks.json、.claude/settings.local.json，命令含本机绝对路径。检查 Git 差异，勿将本机路径带入共享配置。
-- 备份、策略和记录默认存于 `~/.local/state/java-warden/<工作区摘要>/`，可用绝对路径 XDG_STATE_HOME 改变状态根。备份可能含原有设置，保持私有。不要在卸载前移动工程或清除状态。受管文件有外部编辑时拒绝覆盖。卸载保留后续用户修改，冲突时报告 partial。改变客户端组合或钩子开关前先记下配置，卸载后重新安装。
-- Git 根目录按 HEAD 与最终工作区比较，包含未跟踪且未忽略的文件。未提交的已有修改可能同时影响检查，禁止顺手改用户代码。无 Git 时检查非构建目录中的文件。无法代替提交区验证、独立评审或针对恶意客户端的隔离。暂不接管最终回复通道。
-- 完整复现见[验收记录](docs/04-validation.md)与[四组 Java 实验](research/probe/README.md)。下列文档还包含长期设计，当前可运行接口以本页和命令帮助为准。
+切换版本前先卸载原版。卸载会尝试恢复原有配置，保留后续用户编辑。若出现 `partial`，请核对列出的冲突文件。勿提前移除本机状态或移动项目。[完整命令参考](docs/usage.md)
 
-## 设计文档
+</details>
 
-| 阅读顺序 | 要回答的问题 |
-|---|---|
-| **[00 · 无感交付与自动修复](docs/00-delivery.md)** | 用户只提需求时，Agent 如何在回复前自己检查、修复并复验？ |
-| [01 · 需求、场景与工作流程](docs/01-product.md) | 怎样既减少重复交代，又避免给小修改增加负担？ |
-| [02 · 规则、检查与本地拦截](docs/02-architecture.md) | 谁决定规则，哪些能拦，如何避免漏检和误报？ |
-| [03 · 客户端调研与一键安装](docs/03-clients.md) | Codex、Claude Code、Kimi Code CLI、ZCode、OpenCode 如何共用一个核心？ |
-| [04 · 试点与验收](docs/04-validation.md) | 用哪些真实任务决定能否推广，失败后如何回退？ |
-| [05 · 通用规则与项目适配示例](docs/05-profiles.md) | 如何公开通用方法并保留内部项目的精确绑定？ |
-| [06 · 技术取舍与实验依据](docs/06-decisions.md) | 哪些开源能力值得复用，哪些仍需试验？ |
-| [07 · 检测清单与适用边界](docs/07-rules.md) | 哪些是默认阻断，哪些由工程决定？ |
+## 开发与贡献
 
+```sh
+git clone https://github.com/bevelic/java-warden.git
+cd java-warden
+PYTHONPATH=warden python3 -m unittest discover -s tests -q
+python3 tools/package.py
+python3 tools/package_fincone.py
+```
 
-## 维护与发布
+推送到 `main` 后，[GitHub Actions](.github/workflows/release.yml) 会测试共享核心，分别构建两个安装包并核对可重复性，最后在同一个 Release 发布两版和 SHA-256 清单。内部规则仅以密文参与构建。
 
-每次推送到 main 触发 [Release 工作流](.github/workflows/release.yml)，运行自动测试、两次打包比对、生成 SHA-256 后发布对应提交的 v0.1.N。N 为工作流运行号。CI 仅用于维护本工具。安装本工具不会给业务仓库添加工作流。
+[贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [设计文档](docs/README.md) · [技术选型](docs/06-decisions.md) · [Java 实验](research/probe/README.md)
+
+## 许可证
+
+公开代码和文档采用 [MIT](LICENSE)。Fincone 内部规则由原权利人保留权利，详见[内部规则许可说明](distribution/NOTICE.md)。
