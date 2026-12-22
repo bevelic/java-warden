@@ -79,10 +79,7 @@ def locate(start, java_only=False):
     for folder in (start, *start.parents):
         if folder in (home, folder.parent):
             break
-        if not java_only and any(
-            (folder / n / "runtime/warden.py").is_file()
-            for n in (".java-warden", "." + adapters.OTHER)
-        ):
+        if not java_only and (folder / ".java-warden/runtime/warden.py").is_file():
             return folder
         if any(
             (folder / f).is_file() and not (folder / f).is_symlink()
@@ -121,20 +118,12 @@ def launcher_data():
     return target(), raw if raw.startswith(MARKER) else MARKER + raw
 
 
-def internal_project(root, args, user=False):
+def bundle_runtime(root, args, user=False):
     """Use only a runtime with locally recorded hashes. Never import from the working tree."""
     if edition.PROTECTED:
         return None
     m = adapters._load(root, user)
-    product = adapters.PRODUCT
-    if not m:
-        product = adapters.OTHER
-        m = adapters._load(root, user, product)
-    if not m:
-        if not user and (root / ("." + adapters.OTHER) / "runtime/warden.py").is_file():
-            raise ValueError("未找到旧版安装记录，请在可信项目内重新安装")
-        return None
-    if m.get("edition") not in ("internal", "fincone"):
+    if not m or m.get("edition") != "bundle":
         return None
     records = m["files"]
     with tempfile.TemporaryDirectory(prefix="warden-dispatch-") as temp:
@@ -157,7 +146,7 @@ def internal_project(root, args, user=False):
             "standards.py",
             "handbook.tsv",
         ):
-            rel = "." + product + "/runtime/" + name
+            rel = ".java-warden/runtime/" + name
             if (
                 name
                 in (
@@ -178,7 +167,7 @@ def internal_project(root, args, user=False):
             if not data or hashlib.sha256(data).hexdigest() != records.get(rel, {}).get(
                 "sha256"
             ):
-                raise ValueError("内部版文件与本机安装记录不符，请核对 " + rel)
+                raise ValueError("运行时文件与本机安装记录不符，请核对 " + rel)
             (folder / name).write_bytes(data)
         return subprocess.run(
             [
@@ -193,14 +182,14 @@ def internal_project(root, args, user=False):
         ).returncode
 
 
-def install_internal():
+def install_bundle():
     import zipfile
 
     with tempfile.TemporaryDirectory(prefix="warden-install-") as temp:
         entry = Path(temp) / "bootstrap.py"
         with zipfile.ZipFile(sys._warden_archive) as archive:
             entry.write_bytes(archive.read("bootstrap.py"))
-        args = [s for s in sys.argv[1:] if s not in ("--internal", "--fincone")]
+        args = [s for s in sys.argv[1:] if s != "--bundle"]
         return subprocess.run(
             [sys.executable, "-I", str(entry), *args], check=False
         ).returncode

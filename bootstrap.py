@@ -1,4 +1,4 @@
-"""Internal distribution launcher. Credentials stay on this machine."""
+"""Rule bundle launcher. Credentials stay on this machine."""
 
 import base64
 import getpass
@@ -14,7 +14,7 @@ import warnings
 import zipfile
 from pathlib import Path
 
-NAME = "java-warden-internal.pyz"
+NAME = "java-warden-bundle.pyz"
 URL = "https://github.com/bevelic/java-warden/releases/latest/download/"
 FILES = (
     "terminal.py",
@@ -33,7 +33,7 @@ FILES = (
     "workspace.py",
     "SKILL.md",
 )
-TICKET = "4xAfE6pvtfqsFVu57tNCsBlIdsHnr1gx0FrrkCRUVuusob+KEl57OyP/wpu7wXGwSvnmMR9alvDqu38hi319Vn21pubz1ezpxx6HVA=="
+TICKET = "ePsx8qY+6jk6mkwhPUQlHEUi50nwKsLGz48u5JYRNwPNYpvq5iVPG7OZBLmIsMt8ZRzKtnRle19H3dkN86LnRt/Ue1IxTE3kG20ChA=="
 # The built-in crypto implementation performs both key derivation and authenticated decryption.
 OPEN = r"""
 const { scryptSync, createDecipheriv } = require('node:crypto');
@@ -55,7 +55,7 @@ def access():
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         try:
-            value = getpass.getpass("请输入内部版访问码（不回显） ")
+            value = getpass.getpass("请输入访问码（不回显） ")
         except (getpass.GetPassWarning, EOFError, KeyboardInterrupt):
             raise ValueError("未取得访问码，请在交互终端中执行") from None
     if not value:
@@ -68,7 +68,7 @@ def unlock(secret, blob, purpose):
         {
             "code": secret,
             "blob": base64.b64encode(blob).decode("ascii"),
-            "purpose": "java-warden-fincone/v1/" + purpose,
+            "purpose": "java-warden/bundle/v1/" + purpose,
         }
     ).encode()
     env = {
@@ -135,7 +135,7 @@ def main():
     }:
         raise ValueError("请用 --help 查看使用方法")
     if not shutil.which("node"):
-        raise ValueError("内部版需要 Node.js，请安装后再执行。")
+        raise ValueError("此安装包需要 Node.js，请安装后再执行。")
     if online and not shutil.which("curl"):
         raise ValueError("在线安装需要 curl，也可下载加密包离线使用。")
     secret = access()

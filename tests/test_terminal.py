@@ -79,6 +79,14 @@ class TerminalIntegration(unittest.TestCase):
             "install", "--agents", "codex,claude", "--hooks", *args, **kw
         )
 
+    def test_default_commands_show_one_product(self):
+        self.jsoncli("install", "--global", "--agents", "codex")
+        for args in ((), ("install", "--help"), ("doctor", "--global")):
+            with self.subTest(args=args):
+                summary = self.runcli(*args)
+                for marker in ("--bundle", "--public", "访问码"):
+                    self.assertNotIn(marker, summary)
+
     def test_home_installs_only_command(self):
         result = self.install(cwd=self.home)
         self.assertEqual(result["status"], "cli-only")
@@ -503,9 +511,7 @@ class TerminalIntegration(unittest.TestCase):
             for f in src.namelist():
                 content = src.read(f)
                 if f == "edition.py":
-                    content = content.replace(
-                        b"PROTECTED = False", b"PROTECTED = True"
-                    )
+                    content = content.replace(b"PROTECTED = False", b"PROTECTED = True")
                 elif f == "__main__.py":
                     # Like the sealed installer, always put the public launcher on PATH.
                     content = content.replace(
@@ -517,10 +523,9 @@ class TerminalIntegration(unittest.TestCase):
         self.install()
         self.jsoncli(*args)
         pub = self.home / ".agents/skills/java-warden/SKILL.md"
-        alt = self.home / ".agents/skills/java-warden-fincone/SKILL.md"
         self.jsoncli(*args, "--dry-run", executable=bundle)
         self.assertTrue(pub.exists())
-        self.assertFalse(alt.exists())
+        self.assertEqual(list(pub.parent.parent.glob("java-warden*/SKILL.md")), [pub])
         conflict = self.home / ".java-warden/runtime/edition.py"
         conflict.parent.mkdir(parents=True)
         conflict.write_text("unmanaged")
@@ -531,20 +536,20 @@ class TerminalIntegration(unittest.TestCase):
         data = self.jsoncli(*args, executable=bundle)
         self.assertEqual(data["replaced"], "public")
         self.assertTrue(pub.is_file())
-        self.assertFalse(alt.exists())
+        self.assertEqual(list(pub.parent.parent.glob("java-warden*/SKILL.md")), [pub])
         self.assertTrue((self.project / ".java-warden/runtime/warden.py").exists())
         self.assertTrue((self.project / ".java-warden/.gitignore").exists())
         entry = self.home / ".local/bin/warden"
         for command in ("doctor", "plan", "rules"):
             self.assertEqual(
-                self.jsoncli(command, executable=entry)["edition"], "internal"
+                self.jsoncli(command, executable=entry)["edition"], "bundle"
             )
         data = self.jsoncli(*args, "--public", executable=entry)
-        self.assertEqual(data["replaced"], "internal")
+        self.assertEqual(data["replaced"], "bundle")
         self.assertTrue(pub.is_file())
-        self.assertFalse(alt.exists())
-        self.assertFalse(
-            (self.project / ".java-warden-fincone/runtime/warden.py").exists()
+        self.assertEqual(list(pub.parent.parent.glob("java-warden*/SKILL.md")), [pub])
+        self.assertEqual(
+            len(list(self.project.glob(".java-warden*/runtime/warden.py"))), 1
         )
         self.assertTrue((self.project / ".java-warden/runtime/warden.py").is_file())
         self.assertEqual(

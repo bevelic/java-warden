@@ -6,7 +6,7 @@
 
 ## 18 个适配目标
 
-两个版本共用同一套适配器。表中路径按「项目 / 用户」排列，用户路径相对主目录。两个范围路径相同时只写一次。路径指向自动化配置，Skill 另行安装。项目模式需要 `--hooks`，用户模式默认启用。表中协议说明适用于 macOS、Linux 和 WSL 的本地客户端。Windows 原生提供命令、指令和 Skill，未写入 Shell 钩子。
+表中路径按「项目 / 用户」排列，用户路径相对主目录。两个范围路径相同时只写一次。路径指向自动化配置，Skill 另行安装。项目模式需要 `--hooks`，用户模式默认启用。表中协议说明适用于 macOS、Linux 和 WSL 的本地客户端。Windows 原生提供命令、指令和 Skill，未写入 Shell 钩子。
 
 | 目标与选择参数 | 配置路径 | 结束机制与验收范围 |
 |---|---|---|
@@ -53,6 +53,6 @@
 
 ## 基础兼容
 
-VS Code、JetBrains IDE、Junie、Zed、Windsurf、Cline、Roo Code 保留 Skill、项目指令或原生规则入口。使用相应 Agent 的扩展时按上表选择。`--agents idea` 可为 IntelliJ IDEA 和 Android Studio 写入项目规则。仅安装编辑器不会启用其他 Agent 的钩子。
+VS Code、Junie、Zed、Windsurf 支持用户级和项目级 Skill。Cline 只写项目 Skill，JetBrains 和 Roo Code 只写项目规则。Windsurf 项目另有规则。使用相应 Agent 的扩展时按上表选择。`--agents idea` 可为 IntelliJ IDEA 和 Android Studio 写入项目规则。仅安装编辑器不会启用其他 Agent 的钩子。
 
 [返回首页](../README.md) · [命令参考](usage.md) · [验证记录](04-validation.md)

@@ -16,7 +16,6 @@ import edition
 CLIENTS = hosts.SPECS
 desktop = hosts.desktop
 PRODUCT = hosts.PRODUCT
-OTHER = PRODUCT + "-fincone"  # Only used to remove a legacy installation.
 BEGIN = "<!-- java-warden:begin -->"
 END = "<!-- java-warden:end -->"
 MANIFEST = ".java-warden/install.json"
@@ -284,31 +283,22 @@ def _registered(product):
         yield root, False
 
 
-def has_internal(user_only=False):
-    home = Path.home().resolve()
-    for product in (PRODUCT, OTHER):
-        scopes = [(home, True)] if user_only else _registered(product)
-        for root, user in scopes:
-            m = _load(root, user, product)
-            if m and m.get("edition") in ("internal", "fincone"):
-                return True
-    return False
+def has_bundle(user_only=False):
+    scopes = [(Path.home().resolve(), True)] if user_only else _registered(PRODUCT)
+    return any(
+        (_load(root, user) or {}).get("edition") == "bundle" for root, user in scopes
+    )
 
 
 def _switches(root, user):
-    # Canonical installs share one name. A legacy namespace is removal-only.
     previous = {}
-    for product in (PRODUCT, OTHER):
-        for place, scope in set(_registered(product)) | {(root, user)}:
-            m = _load(place, scope, product)
-            if not m:
-                continue
-            if (place, scope) in previous:
-                raise ValueError("两个版本的安装记录冲突 · " + str(place))
-            if product == OTHER or m.get("edition", "public") != hosts.EDITION:
-                if m.get("partial") or (product == OTHER and _load(place, scope)):
-                    raise ValueError("旧版清单存在冲突 · " + str(place))
-                previous[place, scope] = (product, m)
+    for place, scope in set(_registered(PRODUCT)) | {(root, user)}:
+        m = _load(place, scope)
+        if not m or m.get("edition", "public") == hosts.EDITION:
+            continue
+        if m.get("partial"):
+            raise ValueError("旧版清单存在冲突 · " + str(place))
+        previous[place, scope] = m
     return previous
 
 
@@ -332,7 +322,7 @@ def _protect_runtime(root):
         check=False,
     )
     if check.returncode or check.stdout:
-        raise ValueError("无法确认内部规则不会被 Git 跟踪，请先核对项目或使用 --global")
+        raise ValueError("无法确认规则文件未被 Git 跟踪，请先核对项目或使用 --global")
 
 
 def install(
@@ -352,38 +342,28 @@ def install(
         raise ValueError("不能将主目录或文件系统根目录当作项目，请使用 --global")
     tx = Changes()
     other = _switches(root, user)
-    if (
-        not user
-        and (root / ("." + OTHER) / "runtime/warden.py").is_file()
-        and (root, user) not in other
-    ):
-        raise ValueError("旧运行时缺少本机记录，已保留未知文件")
     if (user or (home, True) in other) and not launcher:
         raise ValueError("全局接入需要发行包和 warden 命令")
     if launcher:
         path, content = launcher
         tx.executable = path
         tx.put(path, content)
-    old = {}
-    for (place, scope), (product, m) in sorted(other.items()):
-        old[place, scope] = m
-        _remove(tx, place, scope, product, m, True)
-    prior = old.pop((root, user), None)
+    for (place, scope), m in sorted(other.items()):
+        _remove(tx, place, scope, PRODUCT, m, True)
+    prior = other.get((root, user))
     result = _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run)
     if result["status"] == "unavailable":
         return result
-    for (place, scope), m in old.items():
+    for (place, scope), m in other.items():
+        if (place, scope) == (root, user):
+            continue
         migrated = _stage(
             tx, place, scope, ",".join(m["agents"]), m["hooks"], False, m, None, dry_run
         )
         if migrated["status"] == "unavailable":
             raise ValueError("无法迁移旧版客户端 · " + str(place))
     if other:
-        result["replaced"] = (
-            "public"
-            if next(iter(other.values()))[1].get("edition") == "public"
-            else "internal"
-        )
+        result["replaced"] = next(iter(other.values())).get("edition", "public")
         result["migrated"] = [str(p) for p, _ in sorted(other)]
     if not dry_run:
         tx.commit()

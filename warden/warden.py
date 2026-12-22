@@ -118,15 +118,11 @@ def parser():
             )
             editions = p.add_mutually_exclusive_group()
             editions.add_argument(
-                "--internal", action="store_true", help="验码切换到内部版"
+                "--bundle", action="store_true", help=argparse.SUPPRESS
             )
             editions.add_argument(
-                "--fincone",
-                dest="internal",
-                action="store_true",
-                help=argparse.SUPPRESS,
+                "--public", action="store_true", help=argparse.SUPPRESS
             )
-            editions.add_argument("--public", action="store_true", help="切换到通用版")
             p.add_argument(
                 "--overwrite", action="store_true", help="备份并覆盖改动过的受管文件"
             )
@@ -236,9 +232,7 @@ def _install(root, args, packaged):
             "请用发行包或 warden install --global 安装，不能与 --no-cli 同时使用"
         )
     if args.interactive:
-        previous = adapters._load(root, args.user) or adapters._load(
-            root, args.user, adapters.OTHER
-        )
+        previous = adapters._load(root, args.user)
         candidates = adapters.discover(root, args.agents, previous)
         choice = terminal.choose(
             {n: v for n, v in candidates.items() if clients.supported(args.user, n)}
@@ -347,30 +341,27 @@ def main():
         and not user
         and not args.project
         and not args.cli_only
-        and (args.public or args.internal or edition.PROTECTED)
-        and any(
-            adapters.manifest_path(home, True, p).exists()
-            for p in (adapters.PRODUCT, adapters.OTHER)
-        )
+        and (args.public or args.bundle or edition.PROTECTED)
+        and adapters.manifest_path(home, True).exists()
     ):
         # With no explicit project, an edition switch retains the existing user scope.
         user = args.user = True
     if args.action == "install":
         if args.public and edition.PROTECTED:
-            raise ValueError("请使用 warden install --public 或通用版安装包")
-        if args.internal and args.cli_only:
-            raise ValueError("内部版需要接入客户端，请使用 --global 或 --project")
+            raise ValueError("安装选项与当前安装包不兼容")
+        if args.bundle and args.cli_only:
+            raise ValueError("此安装包需要接入客户端，请使用 --global 或 --project")
         if not edition.PROTECTED:
-            if args.internal and not packaged:
-                raise ValueError("请使用 warden install --internal 或内部版安装包")
-            if args.internal or (
+            if args.bundle and not packaged:
+                raise ValueError("请使用发行包安装")
+            if args.bundle or (
                 packaged
                 and Path(sys._warden_archive) == command.target()
                 and not args.public
                 and not args.cli_only
-                and adapters.has_internal()
+                and adapters.has_bundle()
             ):
-                return command.install_internal()
+                return command.install_bundle()
         if edition.PROTECTED and not packaged:
             raise ValueError("重新安装须使用访问码保护的发行包")
     cwd = Path.cwd().resolve()
@@ -390,12 +381,9 @@ def main():
         if only:
             if getattr(args, "no_cli", False) or (edition.PROTECTED and not remove):
                 raise ValueError(
-                    "只安装命令请使用通用包 --cli-only，接入用户客户端请使用 --global"
+                    "只安装命令请使用 --cli-only，接入用户客户端请使用 --global"
                 )
-            if remove and any(
-                adapters.manifest_path(home, True, p).exists()
-                for p in (adapters.PRODUCT, adapters.OTHER)
-            ):
+            if remove and adapters.manifest_path(home, True).exists():
                 raise ValueError("全局钩子依赖命令，请先执行 warden uninstall --global")
             if not args.json:
                 terminal.header("用户命令")
@@ -416,14 +404,14 @@ def main():
             and root != home
             and (found or args.project)
         ):
-            delegated = command.internal_project(root, sys.argv[1:])
+            delegated = command.bundle_runtime(root, sys.argv[1:])
             if delegated is not None:
                 return delegated
         if user or (
             args.action not in ("hook", "uninstall")
-            and adapters.has_internal(user_only=True)
+            and adapters.has_bundle(user_only=True)
         ):
-            delegated = command.internal_project(home, sys.argv[1:], True)
+            delegated = command.bundle_runtime(home, sys.argv[1:], True)
             if delegated is not None:
                 return delegated
     if args.action == "hook":

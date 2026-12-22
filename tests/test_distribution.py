@@ -20,7 +20,7 @@ class Distribution(unittest.TestCase):
     def test_single_core_and_sealed_extension(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d) / "java-warden.pyz"
-            for script, arg in [("package.py", str(base)), ("package_internal.py", d)]:
+            for script, arg in [("package.py", str(base)), ("package_bundle.py", d)]:
                 subprocess.run(
                     [sys.executable, str(ROOT / "tools" / script), arg],
                     capture_output=True,
@@ -28,17 +28,17 @@ class Distribution(unittest.TestCase):
                 )
             with (
                 zipfile.ZipFile(base) as public,
-                zipfile.ZipFile(Path(d) / launcher.NAME) as internal,
+                zipfile.ZipFile(Path(d) / launcher.NAME) as bundle,
             ):
                 self.assertNotIn("payload.sealed", public.namelist())
-                self.assertNotIn("core/edition.py", internal.namelist())
+                self.assertNotIn("core/edition.py", bundle.namelist())
                 self.assertEqual(
-                    internal.read("payload.sealed"),
-                    (ROOT / "distribution/internal.sealed").read_bytes(),
+                    bundle.read("payload.sealed"),
+                    (ROOT / "distribution/rules.sealed").read_bytes(),
                 )
-                self.assertEqual(internal.read("LICENSE"), public.read("LICENSE"))
+                self.assertEqual(bundle.read("LICENSE"), public.read("LICENSE"))
                 for name in launcher.FILES:
-                    self.assertEqual(internal.read("core/" + name), public.read(name))
+                    self.assertEqual(bundle.read("core/" + name), public.read(name))
 
     def test_reject_before_network_or_writes(self):
         with tempfile.TemporaryDirectory() as d:

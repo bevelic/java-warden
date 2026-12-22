@@ -1,38 +1,73 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="364" viewBox="0 0 1280 364" role="img" aria-labelledby="title description">
-  <title id="title">Java Warden · Java 守望者</title>
-  <desc id="description">从代码改动到本地验证。一枚带有对勾和代码括号的立体盾牌悬在验证平台上。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="448" viewBox="0 0 1280 448" role="img" aria-labelledby="name desc">
+  <title id="name">Java Warden · Java 守望者</title>
+  <desc id="desc">18 个适配目标共用本地检查器。图示 Claude Code、GitHub Copilot、Codex、Cursor、Antigravity、OpenCode 六个入口。</desc>
   <defs>
-    <linearGradient id="bg" x2="1" y2=".2"><stop stop-color="#081427"/><stop offset="1" stop-color="#102a45"/></linearGradient>
-    <linearGradient id="rim" x1="0" y1="0" x2=".9" y2="1"><stop stop-color="#ecfffc"/><stop offset=".48" stop-color="#5bffde"/><stop offset="1" stop-color="#17b6af"/></linearGradient>
-    <linearGradient id="face" x1=".05" y1="0" x2=".9" y2="1"><stop stop-color="#125b65"/><stop offset="1" stop-color="#10213f"/></linearGradient>
-    <radialGradient id="halo"><stop stop-color="#15e7cb" stop-opacity=".24"/><stop offset="1" stop-color="#13bcb0" stop-opacity="0"/></radialGradient>
-    <pattern id="grid" width="72" height="40" patternUnits="userSpaceOnUse"><path d="M0 0 72 40M0 40 72 0" stroke="#568ebf" stroke-width=".8" opacity=".25"/></pattern>
-    <linearGradient id="fade"><stop offset=".44" stop-color="white" stop-opacity="0"/><stop offset="1" stop-color="white"/></linearGradient>
-    <mask id="gm"><rect width="1280" height="364" fill="url(#fade)"/></mask>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2=".6">
+      <stop stop-color="#081120"/><stop offset=".6" stop-color="#0e2239"/><stop offset="1" stop-color="#102c40"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#24d8b2" stop-opacity=".26"/><stop offset="1" stop-color="#0e425d" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wire"><stop stop-color="#6082b5"/><stop offset="1" stop-color="#50edc8"/></linearGradient>
+    <linearGradient id="metal" x2=".8" y2="1">
+      <stop stop-color="#f0fff7"/><stop offset=".24" stop-color="#91ffda"/><stop offset=".53" stop-color="#20baaf"/><stop offset="1" stop-color="#77f4ff"/>
+    </linearGradient>
+    <linearGradient id="body" x2=".65" y2="1">
+      <stop stop-color="#168c8b"/><stop offset=".48" stop-color="#0d5060"/><stop offset="1" stop-color="#0a2035"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="4" cy="4" r="1.15" fill="#7dafca" opacity=".24"/>
+    </pattern>
+    <g id="socket">
+      <rect x="0" y="-22" width="227" height="44" rx="11" fill="#122a41" stroke="#395771" stroke-width="1.3"/>
+      <circle cx="227" r="4" fill="#7eb5d5"/>
+    </g>
+    <path id="shield" d="M0-128Q52-97 111-86V-9Q110 86 0 143Q-110 86-111-9V-86Q-52-97 0-128Z"/>
   </defs>
-  <rect width="1280" height="364" rx="21" fill="url(#bg)"/>
-  <rect width="1280" height="364" rx="21" fill="url(#grid)" mask="url(#gm)"/>
-  <ellipse cx="984" cy="193" rx="287" ry="182" fill="url(#halo)"/>
+  <rect width="1280" height="448" fill="url(#sky)" rx="22"/>
+  <rect x="620" y="12" width="650" height="424" fill="url(#grid)"/>
+  <ellipse cx="1096" cy="222" rx="340" ry="223" fill="url(#glow)"/>
   <g font-family="Inter, -apple-system, BlinkMacSystemFont, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif">
-    <path d="M70 75h28" stroke="#57eed3" stroke-width="4" stroke-linecap="round"/>
-    <text x="115" y="81" font-size="18" fill="#65efdb" font-weight="700" letter-spacing="4">JAVA 守望者</text>
-    <text x="64" y="176" fill="#f7fbff" font-size="92" font-weight="750" letter-spacing="-4">Java Warden</text>
-    <text x="68" y="235" fill="#d6e6f8" font-size="29" font-weight="500" letter-spacing="1">让 Agent 在交付前完成检查、修复与复验</text>
-    <g font-family="Menlo, Consolas, monospace" font-size="17" fill="#92adc9">
-      <text x="68" y="303">Codex  ·  Claude Code  ·  Kimi  ·  ZCode  ·  OpenCode</text>
+    <g transform="translate(62 0)">
+      <g transform="translate(0 65)" fill="none" stroke="#65f2ce" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m10-10-10 10 10 10M34-10 44 0 34 10M26-14 18 14"/>
+      </g>
+      <text x="63" y="73" font-size="22" fill="#79efd6" letter-spacing="3" font-weight="600">JAVA 守望者</text>
+      <text x="-4" y="181" font-size="88" font-weight="750" fill="#f7fbff" letter-spacing="-4">Java Warden</text>
+      <text y="244" fill="#d4e4f7" font-size="31">让 Agent 在交付前自检、修复、复验</text>
+      <path d="M0 290H494M143 325V393M325 325V393" stroke="#405e79" stroke-width="1.5"/>
+      <g font-size="43" font-weight="650" fill="#f3fbff">
+        <text y="359">18</text><text x="185" y="359">90</text><text x="367" y="359">324</text>
+      </g>
+      <g font-size="21" fill="#9dbbd8">
+        <text y="394">适配目标</text><text x="185" y="394">静态检测</text><text x="367" y="394">手册提示</text>
+      </g>
+    </g>
+    <g fill="none" stroke="url(#wire)" stroke-width="2.5">
+      <path d="M865 69H888Q904 69 914 85L960 155Q970 171 987 171H1012"/>
+      <path d="M865 131H888Q904 131 917 145L951 182Q964 196 984 196H1012"/>
+      <path d="M865 193H894Q904 193 916 200L942 214Q952 219 970 219H1012"/>
+      <path d="M865 255H894Q904 255 916 250L942 239Q952 235 970 235H1012"/>
+      <path d="M865 317H888Q904 317 917 305L951 272Q964 259 984 259H1022"/>
+      <path d="M865 379H888Q904 379 914 363L960 299Q970 283 987 283H1032"/>
+    </g>
+    <g transform="translate(638 0)" fill="#ecf5ff" font-size="22" font-weight="550">
+      <use href="#socket" y="69"/><circle cx="22" cy="69" r="6" fill="#ffa17e"/><text x="41" y="77">Claude Code</text>
+      <use href="#socket" y="131"/><circle cx="22" cy="131" r="6" fill="#c1a8ff"/><text x="41" y="139">GitHub Copilot</text>
+      <use href="#socket" y="193"/><circle cx="22" cy="193" r="6" fill="#73c7ff"/><text x="41" y="201">Codex</text>
+      <use href="#socket" y="255"/><circle cx="22" cy="255" r="6" fill="#eaf4ff"/><text x="41" y="263">Cursor</text>
+      <use href="#socket" y="317"/><circle cx="22" cy="317" r="6" fill="#f9cd66"/><text x="41" y="325">Antigravity</text>
+      <use href="#socket" y="379"/><circle cx="22" cy="379" r="6" fill="#78e6c4"/><text x="41" y="387">OpenCode</text>
+    </g>
+    <g transform="translate(1100 216)">
+      <circle r="164" fill="none" stroke="#5bdad0" stroke-dasharray="3 12" opacity=".39"/>
+      <circle r="148" fill="none" stroke="#57c2bd" opacity=".29"/>
+      <use href="#shield" y="9" fill="#071a2e" stroke="#148884" stroke-width="9"/>
+      <use href="#shield" fill="url(#body)" stroke="url(#metal)" stroke-width="8"/>
+      <use href="#shield" transform="scale(.88)" fill="none" stroke="#80fbe8" stroke-width="2" opacity=".6"/>
+      <path d="M0-110Q-52-80-96-74V-9Q-96 75 0 122Z" fill="#a2ffec" opacity=".07"/>
+      <path d="M-51 3-17 37 53-35" fill="none" stroke="#052c37" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 6)"/>
+      <path d="M-51 3-17 37 53-35" fill="none" stroke="#8affdb" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
   </g>
-  <g stroke="#54b5d5" fill="none" stroke-width="2" opacity=".68">
-    <path d="m696 216 88-49 116 65m180-43 66-37 67 37m-467 108 52-29 50 28m223-170 91-51 61 34"/>
-    <g fill="#142942"><circle cx="696" cy="216" r="5"/><circle cx="784" cy="167" r="5"/><circle cx="1146" cy="152" r="5"/><circle cx="1213" cy="189" r="5"/><circle cx="798" cy="268" r="5"/><circle cx="1162" cy="75" r="5"/></g>
-  </g>
-  <path d="M810 245 978 162l168 83-168 86z" fill="#0a2239" stroke="#317898" stroke-width="2"/>
-  <path d="M810 228 978 145l168 83-168 86z" fill="#0c3e50" stroke="#55e4d7" stroke-width="2"/>
-  <path d="M850 228 978 164l128 64-128 64z" fill="#123446" stroke="#4997ae"/>
-  <ellipse cx="978" cy="242" rx="67" ry="16" fill="#38f3cd" opacity=".17"/>
-  <path d="M991 40 1081 71v64q0 78-90 123-90-45-90-123V71Z" fill="#0c5767" stroke="#30baaf" stroke-width="3"/>
-  <path d="M978 34 1068 65v64q0 78-90 123-90-45-90-123V65Z" fill="url(#face)" stroke="url(#rim)" stroke-width="7" stroke-linejoin="round"/>
-  <path d="M978 46 900 73v56q0 68 78 110Z" fill="#38f3ce" opacity=".09"/>
-  <g stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="m934 138 31 31 59-65" stroke="#091e35" stroke-width="16" transform="translate(0 6)"/><path d="m934 138 31 31 59-65" stroke="url(#rim)" stroke-width="15"/><path d="m834 93-24 24 24 24m294 72 24 24-24 24" stroke="#ffb570" stroke-width="7"/></g>
-  <g fill="#ffb570"><circle cx="784" cy="167" r="5"/><circle cx="1162" cy="75" r="5"/></g>
 </svg>

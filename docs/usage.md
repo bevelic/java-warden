@@ -1,13 +1,11 @@
 # 安装和命令参考
 
-[首页](../README.md) · [内部版](internal.md) · [规则目录](07-rules.md)
+[首页](../README.md) · [规则目录](07-rules.md)
 
-## 安装范围与版本
+## 安装范围
 
 - `warden install --global` 给当前用户接入所有已检测到的适用客户端。`warden install --global -i` 支持选择客户端、钩子和最终确认。`--no-hooks` 保留 Skill，`--dry-run` 只看计划。
 - `warden install --project . --hooks` 给一个可信项目添加指令和工具。该项目已经接入的客户端由项目配置接管，避免与用户钩子重复处理。`warden configure` 继续按工程保存策略。
-- `--internal` 与 `--public` 二选一。使用同一个 `warden` 命令。安装内部版时先验码，切换到通用版无需访问码。普通 `plan`、`verify`、`rules` 和 `doctor` 不需要重新验码。
-- 切换会同时迁移同一状态目录下已有路径记录的接入，保留已接入客户端和钩子开关。工程无需按公司归属分类。若旧版仅留目录摘要，请在原位置用 `--project` 指定。旧接入无法安全移除时保留原状。两版使用同一个 `java-warden` 目录和命令。版本切换会卸载旧接入并重新安装，保留用户维护的配置。运行时参与快照计算，切换后需要重新验证。
 - `warden uninstall --global` 移除用户接入。`warden uninstall` 只移除当前项目接入。最后可用 `warden uninstall --cli-only` 移除命令。用户接入存在时不能单独删除命令。
 
 ## 只装命令，再选接入方式
@@ -20,7 +18,7 @@ warden doctor
 
 安装后默认位置为 `~/.local/bin/warden`。如果 shell 找不到命令，先运行 `~/.local/bin/warden --version`。可在当前终端执行 `export PATH="$HOME/.local/bin:$PATH"`。安装器不会自行改 shell 启动文件，也不会替换其他同名程序或写入链接目录。
 
-Windows 原生终端先[下载通用包](https://github.com/bevelic/java-warden/releases/latest/download/java-warden.pyz)，确认 `python` 是 Python 3.9 或更新版本。PowerShell 示例只为当前窗口补充 PATH。
+Windows 原生终端先[下载安装包](https://github.com/bevelic/java-warden/releases/latest/download/java-warden.pyz)，确认 `python` 是 Python 3.9 或更新版本。PowerShell 示例只为当前窗口补充 PATH。
 
 ```powershell
 python -I .\java-warden.pyz install --cli-only
@@ -30,10 +28,10 @@ warden --version
 
 Windows 原生入口使用 `warden.cmd`，提供命令和 Skill。自动钩子请在 WSL 的项目和工具环境中单独配置。不要在 Windows 和 WSL 交替管理同一工作树。Linux、WSL 和 macOS 原生钩子要求宿主的 PATH 可运行 `python3`。
 
-进入项目后选一种接入方式。`warden install -i` 支持终端交互，`--agents auto` 跳过未检测到的客户端。指定 `--agents codex,claude` 可以添加客户端。重复安装保留已接入项和原钩子开关，`--no-hooks` 移除本工具管理的钩子。需要删减客户端时先卸载该项目再选择。`warden install --internal --hooks` 走内部版验码流程。
+进入项目后选一种接入方式。`warden install -i` 支持终端交互，`--agents auto` 跳过未检测到的客户端。指定 `--agents codex,claude` 可以添加客户端。重复安装保留已接入项和原钩子开关，`--no-hooks` 移除本工具管理的钩子。需要删减客户端时先卸载该项目再选择。
 
 - 预览用 `warden install --dry-run --hooks`。`--overwrite` 对外部改过的受管内容先做本机备份。已有的其他钩子和标记块以外的指令继续保留。冲突标记或来源未知的同名文件会停止安装。
-- 更新命令请重新执行上方下载脚本。再从项目内运行 `warden install` 更新通用版，或 `warden install --internal` 验码更新内部版。只重复执行本机命令时使用当前命令已有的版本。
+- 更新命令请重新执行上方下载脚本。再从已单独接入的项目内运行 `warden install` 更新项目运行时。只重复执行本机命令时使用当前命令已有的版本。
 - 在 Git、Maven、Gradle 或已接入的项目子目录可向上定位根。多层仓库或没有常规构建入口时用 `--project` 指定根目录。安装器不会将主目录和文件系统根目录当作工程。
 - 默认以中文输出，交互终端自动着色。`NO_COLOR=1`、重定向和 `--json` 不带颜色。脚本读取结果请传 `--json`，交互模式和机器输出互斥。单独执行 `warden uninstall --cli-only` 删除用户命令，不影响工程配置。
 - `warden rules` 查看复核章节，`warden rules 并发 --strength 强制` 检索条款，`warden rules --all` 显示全部。`plan --focus` 按主题附带最多两条额外复核提示。检测器编号可用于 `--block`，手册编号仅用于查阅。
@@ -62,7 +60,7 @@ warden verify --run
 ```
 
 - `plan` 按任务选取短提示。支持 architecture、java、build、api、query、database、logging、security、test、review、frontend。已有改动时也列出拟执行的测试。静态报告默认最多展示六条问题，`--json` 返回详情。
-- `verify` 检查工作区，不启动项目构建。`--run` 才允许运行项目包装器或本机 Maven、Gradle，可能下载依赖并执行项目插件。仅限获准的可信构建。项目内安装的脚本也属于需信任的代码。收到只读请求时保持只读。
+- `verify` 检查工作区，不启动项目构建，不采纳手动构建遗留的 XML 报告。`--run` 才允许运行项目包装器或本机 Maven、Gradle，可能下载依赖并执行项目插件。仅限获准的可信构建。项目内安装的脚本也属于需信任的代码。收到只读请求时保持只读。
 - 纯文档不启动 JVM。静态错误优先修复。常规 Java 小改优先匹配同模块的 Test 或 Tests 类，Maven 能识别子模块时选择模块及其前置依赖。未定位测试时扩大到模块或项目。构建、数据库、配置、删除或命中敏感改动时可扩大到 verify 或 check。大范围验证前核对集成测试副作用。
 - 比较运行前后的 XML 报告。必需测试跳过、同名异包或异模块代替、测试数为零、重试不稳定或报告未更新时不能沿用成功。相同工作区、策略、运行时代码、选定环境与测试计划的有效成功记录最多复用 300 秒。`--refresh` 跳过复用，外部数据库、依赖或工具链变化时应使用它。默认超时 300 秒。
 - 结束事件本身不执行构建。收到有效会话起点后，若出现待检查的代码变化或已知失败，会请求原会话继续处理。相同代码和相同缺口只请求一次。缺工具、用户取消、只读或授权不足时应说明限制，不能无限重试。

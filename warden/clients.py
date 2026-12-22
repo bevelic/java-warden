@@ -11,7 +11,7 @@ from pathlib import Path
 import edition
 
 PRODUCT = "java-warden"
-EDITION = "internal" if edition.PROTECTED else "public"
+EDITION = "bundle" if edition.PROTECTED else "public"
 
 # Display label, executable names, desktop application names, project and user skill directories.
 SPECS = {

@@ -1,4 +1,4 @@
-"""Assemble the internal installer from the exact public release and a sealed extension."""
+"""Assemble a bundle from the exact public release and a sealed extension."""
 
 import ast
 import base64
@@ -20,11 +20,11 @@ files = next(
 tickets = re.findall(r'^TICKET = "([A-Za-z0-9+/=]+)"$', launcher, re.MULTILINE)
 if len(tickets) != 1 or len(base64.b64decode(tickets[0], validate=True)) != 76:
     raise ValueError("Missing sealed download metadata")
-sealed = (root / "distribution/internal.sealed").read_bytes()
+sealed = (root / "distribution/rules.sealed").read_bytes()
 if len(sealed) < 1024 or b"def inspect(" in sealed or b"FOCUS =" in sealed:
     raise ValueError("Unexpected edition data")
 main = launcher.replace(tickets[0], "").encode()
-artifact = directory / "java-warden-internal.pyz"
+artifact = directory / "java-warden-bundle.pyz"
 with (
     zipfile.ZipFile(directory / "java-warden.pyz") as base,
     zipfile.ZipFile(artifact, "w") as package,

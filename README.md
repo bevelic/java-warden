@@ -3,74 +3,329 @@
 <p align="center">
   <a href="https://github.com/bevelic/java-warden/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/bevelic/java-warden?color=008a79"></a>
   <a href="https://github.com/bevelic/java-warden/actions/workflows/release.yml"><img alt="发布检查" src="https://github.com/bevelic/java-warden/actions/workflows/release.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="通用代码和文档采用 MIT 许可" src="https://img.shields.io/badge/core-MIT-3264a8"></a>
+  <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/core-MIT-3264a8"></a>
 </p>
 
 <p align="center">
-  <a href="#快速安装">安装</a> · <a href="#实际效果">示例</a> · <a href="#客户端支持">客户端</a> · <a href="#工作流程">工作流程</a> · <a href="#规范覆盖范围">规则</a> · <a href="#常见问题">常见问题</a>
+  <a href="#快速安装">安装</a> · <a href="#实际效果">看例子</a> · <a href="#客户端支持">支持的工具</a> · <a href="#工作流程">实现原理</a> · <a href="#测试选择与复验">测试</a> · <a href="#规范覆盖范围">规则</a> · <a href="#确认接入生效">诊断</a> · <a href="#常见问题">维护</a>
 </p>
 
-**Java Warden 让 Agent 在交付前自检 Java 代码。** 它根据改动选择规则和测试，核对测试报告。发现问题由 Agent 修复并复验。如果 Agent 漏了验证，结束钩子可以请求它继续处理。
+**Java Warden 让编程 Agent 在交付 Java 改动前检查代码、修复问题，并验证最后一次修改。** 你照常描述需求，Agent 按项目约定开发。Warden 根据实际差异选择检查和测试，核对本次构建产生的报告。如果 Agent 漏了验证，支持续做的客户端可以把原因交回原会话。
 
-检查器在本地运行，无需另配模型、API Key、MCP 服务或 CI。
+- **按改动选择测试**。改一个类优先找对应的回归用例，只改 Markdown 不启动 JVM。
+- **高风险改动扩大检查**。命中权限、接口、数据库或构建等风险特征时，提示 Agent 核对拒绝路径、兼容性和调用方。
+- **交付看最终代码**。测试全跳过、必测类没跑、验证中途代码又变了，都不会得到通过结论。
+
+检查器在本机运行，复用项目的 Maven 或 Gradle，无需额外配置模型、API Key、MCP 服务或 CI。代码由当前 Agent 修改，Warden 不自行调用模型。
 
 ## 快速安装
 
-macOS、Linux 或 WSL 需要 Python 3.9+ 和 curl。**任选一条命令**，为当前用户安装一次。安装器自动检测客户端，在支持的客户端启用钩子，无需逐个配置 Java 工程。
+在 **macOS、Linux 或 WSL** 上准备 Python 3.9+ 和 curl。Git 工程还需 Git，运行测试时需项目对应的 JDK 和构建工具。执行一次即可为当前用户接入已检测到的客户端。
+
+```sh
+curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh \
+  | sh -s -- --global
+```
+
+[审阅安装脚本](install.sh) · [下载单文件安装包](https://github.com/bevelic/java-warden/releases/latest/download/java-warden.pyz) · [发行文件与 SHA-256](https://github.com/bevelic/java-warden/releases/latest)
+
+1. 运行 `warden clients`，确认你使用的 Agent 已被发现。缺少的客户端会跳过，需要手动选择时运行 `warden install --global -i`。
+2. 按客户端提示审核钩子。使用 Codex 时，在 `/hooks` 中核对 Warden 的 `SessionStart`、`UserPromptSubmit` 和 `Stop`。审核后**新开一个本地代码会话**。
+3. 在可信 Java 工程里请 Agent 完成一次代码修改。回复后立即在同一工程执行 `warden doctor`，查看[实际触发和检查结果](#确认接入生效)。
 
 > [!IMPORTANT]
-> 两版共用 `java-warden` 名称、Skill、目录和 `warden` 命令。每位用户只启用一个版本。加 `--dry-run` 可预览切换会影响哪些工程。切换时会迁移本机清单中能定位的所有接入，验码失败或文件冲突时保留原安装。
-
-**通用版** · 默认沿用项目约定。
-
-```sh
-curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh \
-  | sh -s -- --global --public
-```
-
-**内部版** · 在通用版上增加 32 条专项检测、分层约定和 Wind 构建适配。需 Node.js 18+ 和访问码。
-
-```sh
-curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh \
-  | sh -s -- --global --internal
-```
-
-[审阅安装脚本](install.sh) · [下载通用包](https://github.com/bevelic/java-warden/releases/latest/download/java-warden.pyz) · [内部版验码下载](docs/internal.md) · [发行文件与 SHA-256](https://github.com/bevelic/java-warden/releases/latest)
+> 检测到应用、安装了 Skill、收到结束事件、最终代码通过检查，是四件不同的事。需要自动补验时，先看[你的客户端支持哪种方式](#客户端支持)。
 
 <details>
-<summary><strong>只接入一个项目、只装命令或使用 Windows</strong></summary>
+<summary><strong>只装一个工程、指定客户端，或先预览安装内容</strong></summary>
 
-若要**只接入一个项目**，请在可信项目根目录执行以下命令。内部版将 `--public` 换成 `--internal`。项目接入会写入项目指令、Skill、运行时和所选钩子，提交前请检查 Git 差异。
+只接入当前工程时，在可信项目根目录执行下面的命令。项目模式默认不开钩子，示例显式启用。安装器会写入项目指令、Skill、运行时及所选客户端的配置，提交前请检查 Git 差异。
 
 ```sh
 curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh \
-  | sh -s -- --project . --hooks --public
+  | sh -s -- --project . --agents codex,claude --hooks
 ```
 
-若要**只装命令**，请使用下面的通用安装入口。它不会改动客户端和项目配置。之后可用 `warden install --global -i` 交互选择客户端。
+将 `codex,claude` 改成下表的参数，或用 `auto` 自动识别。安装命令末尾加 `--dry-run` 可在写入前查看计划。若只想安装 `warden` 命令，暂不改客户端或项目配置，可执行以下命令。
 
 ```sh
 curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh \
   | sh -s -- --cli-only
 ```
 
-使用 **Windows PowerShell** 时，先下载通用包，再在文件所在目录执行。Windows 原生支持命令和 Skill。需要自动钩子时，请在 WSL 中运行客户端并安装 Warden。
+</details>
+
+<details>
+<summary><strong>Windows、离线安装和远程开发</strong></summary>
+
+先从[发行页](https://github.com/bevelic/java-warden/releases/latest)下载 `java-warden.pyz`，核对同一版本的 `SHA256SUMS`，再到文件所在目录运行。Windows PowerShell 使用下面的命令。
 
 ```powershell
 python -I .\java-warden.pyz install --global
+$env:Path = "$HOME\.local\bin;$env:Path"
+warden clients
 ```
 
-更多选项见[分平台安装与命令参考](docs/usage.md)。
+macOS 和 Linux 离线安装用 `python3 -I java-warden.pyz install --global`。实际构建仍可能需要下载依赖。
+
+Windows 原生支持命令、指令与 Skill。需要 Hooks 或插件时，在 WSL 里运行客户端并安装 Warden。SSH、容器和远程 IDE 也应在**实际运行 Agent 和构建工具的环境**安装。不要让 Windows 和 WSL 交替管理同一工作树。
 
 </details>
 
-### 确认接入生效
+## 实际效果
 
-1. 运行 `warden clients`，查看发现的桌面应用、命令行和编辑器扩展。安装器默认跳过缺失的客户端。
-2. 按客户端提示审核新钩子。使用 Codex 时，在 `/hooks` 中核对并信任 Warden 的 `SessionStart`、`UserPromptSubmit` 和 `Stop` 命令。未信任的钩子会被跳过。
-3. 在可信 Java 工程中**新开本地代码会话**，正常完成一次开发任务。等 Agent 回复后，在同一工程执行 `warden doctor`。
+> 订单价格等于上限时也应该允许通过，帮我修复这个边界问题。
 
-下面是两个客户端的诊断示例。
+上限是 `3`，只测价格 `2`，无论代码写成 `<` 还是 `<=` 都会通过。真正能区分两种行为的断言是 `assertTrue(new Price().within(3, 3))`。
+
+![价格边界回归。旧实现使用小于，PriceTest.java 第 5 行失败。改成小于等于后，一个测试通过，零个跳过。相同输入再次检查时复用结果。](docs/assets/boundary.svg)
+
+**Agent 可以这样交付**
+
+> 已修复价格等于上限时被拒绝的问题。`PriceTest` 在旧实现上复现了问题，修复后 1 个用例通过，0 个跳过。
+
+如果 Agent 随后又改了 `Price.java`，刚才的通过记录就不再适用于新代码。若它直接结束，会话钩子可以要求它再验证一次。若缺少 JDK 或构建依赖，Agent 应说明哪些行为还没验证。
+
+<details>
+<summary>在临时 Maven 工程中复现</summary>
+
+在本仓库根目录运行，需要 Python 3.9+、Git、JDK 17+ 和 Maven。首次运行可能下载依赖。
+
+```sh
+python3 tools/smoke_maven.py
+```
+
+[样例脚本](tools/smoke_maven.py)先触发真实的 JUnit 失败，应用预设修复，核对新报告、缓存命中和代码变化后的记录失效。脚本负责修改样例。客户端能否把补验要求传回模型，见[独立的客户端实测](docs/04-validation.md)。
+
+</details>
+
+## 客户端支持
+
+**先看谁在执行代码。** 在 VS Code 里使用 Copilot 会话就选 `copilot`，用 Codex 扩展就选 `codex`。在 IntelliJ IDEA 里用 AI Assistant 可选 `idea` 写项目规则。使用独立 Agent 时，应选择实际执行任务的后端。
+
+下列 **18 个适配目标**都可以安装 Skill。能读指令、运行本地命令的 Agent 可以主动验证，有写入权限时可以修复。自动补验还依赖客户端的会话事件和继续执行能力。国内外区域配置合并计数，TRAE IDE 与 TraeCode CLI 使用独立事件入口。
+
+[常用工具](#常用工具快速指南) · [国内客户端](#国内客户端与区域版) · [其他 CLI 与插件](#其他命令行与插件) · [IDE 与基础接入](#编辑器与基础接入)
+
+### 常用工具快速指南
+
+优先列出 [Stack Overflow 2026 开发者调查](https://survey.stackoverflow.co/2026/ai/data/ai-code-agent)中使用较多且有对应适配器的工具。该题有 12,255 人作答，可多选，统计过去一年用过的编码助手。比例只用于安排介绍顺序，不能推算市场份额或自动补验成功率。
+
+| 工具与参数 | 接入方式、补验行为与实测范围 |
+|---|---|
+| **Claude Code** · 65.5%<br>`claude` | CLI 或 Claude Desktop 本地 Code 页。项目另写 `CLAUDE.md`。`Stop` 返回 `block` 和原因。**CLI 已实测续做**，桌面需加载相同配置。 |
+| **GitHub Copilot** · 58.7%<br>`copilot` | Copilot CLI 或 VS Code 中的 Copilot 会话。项目另写 Copilot 指令。`agentStop` 返回 `block`。已测协议，旧版 VS Code 本地会话可能使用不同事件。 |
+| **OpenAI Codex** · 29.5%<br>`codex` | CLI、Codex App、IDE 或 ChatGPT.app 本地 Codex 工程。先在 `/hooks` 审核。`Stop` 返回 `block` 和原因。**CLI 已实测续做**，普通聊天不执行项目钩子。 |
+| **Cursor** · 25.5%<br>`cursor` | 对应 Cursor / Grok Build Agents Window。独立终端另选 `grok`。正常完成时用 `followup_message` 请求下一轮。已测协议，终端仅记录状态。 |
+| **Google Antigravity** · 16.0%<br>`antigravity` | IDE 或 CLI。首次 `PreInvocation` 记录任务起点。正常空闲的 `Stop` 返回 `continue`。已测协议，后台仍有任务时跳过。 |
+| **OpenCode** · 13.6%<br>`opencode` | CLI 或桌面端的本地服务需加载插件。在 `experimental.idle` 进入空闲前注入补验消息。**CLI 2.6.7 已实测续做**，缺少实验接口时保留 Skill。 |
+
+<details>
+<summary><strong>桌面端、VS Code 和 IntelliJ IDEA 应该选哪个参数</strong></summary>
+
+- **桌面端**。`chatgpt`、`claude-desktop`、`opencode.app` 分别归入 `codex`、`claude`、`opencode`。别名共用接入文件。请打开可操作本地工程的代码会话，普通对话窗口不会因安装 Warden 获得文件或命令权限。
+- **VS Code / Insiders**。`vscode` 本身提供 Skill。安装器也会检查已识别编辑器的扩展目录。选择当前会话实际使用的 Agent，确认其工作目录、工作区信任与钩子开关。
+- **IntelliJ IDEA / Android Studio**。仅使用 IDE 的 AI Assistant 时，在项目根执行 `warden install --project . --agents idea`。这会写项目规则。使用独立 Agent 时，按实际后端选择下列参数，检查它是否读取同一目录的配置。
+- **OpenCode 桌面端**。确认运行会话的本地服务能读取插件，随后在同一工程检查 `hook_events.opencode`。能看到 Skill 只说明发现了指令。
+
+```sh
+# 手动指定同一用户下的多个 Agent
+warden install --global --agents claude,copilot,codex,cursor,antigravity,opencode
+
+# 预览 IDEA 项目规则和 Codex 钩子
+warden install --project . --agents idea,codex --hooks --dry-run
+```
+
+</details>
+
+### 国内客户端与区域版
+
+| 工具与参数 | 接入方式、补验行为与实测范围 |
+|---|---|
+| **Qwen Code** · `qwen` | `Stop` 用 `block` 反馈原因。**CLI 0.31.0 已实测续做**，同一请求按任务标识配对。 |
+| **ZCode** · `zcode` | 通过 `process` 执行钩子，`Stop` 返回 `block`。已实测 Skill 发现与样例事件。使用自研 Agent，启用并审核钩子，原生完整会话待验证。 |
+| **Kimi Code CLI** · `kimi` | 用户级 TOML 钩子把原因写到标准错误流并退出 2，最多一次。项目级仅 Skill 和指令。2.10.2 非交互模式实测收到启动与提交事件，未观察到 `Stop`。 |
+| **Qoder CLI** · `qoder` / `qoder-cn` | `Stop` 退出 2，标准错误流说明原因。已测协议。两地用户配置分开，项目钩子共享并去重。 |
+| **TRAE IDE** · `trae` / `trae-cn` | `Stop` 返回 `block` 请求继续。按国内版协议测试。用户配置分开，项目钩子共享，国际版实际调度待验证。 |
+| **TraeCode CLI 2.0** · `trae-cli` | 独立于 IDE 的 CLI 钩子，`Stop` 返回 `block`。已测协议。面向 2.x，需审核钩子。 |
+| **WorkBuddy / CodeBuddy Code** · `codebuddy` 或 `workbuddy` | `Stop` 返回 `continue=false` 并附原因。实验接入，已测协议。面向 v1.16+，需在 `/hooks` 审核。 |
+
+### 其他命令行与插件
+
+| 工具与参数 | 接入方式、补验行为与实测范围 |
+|---|---|
+| **Kilo Code** · `kilo` | 正常 `session.idle` 后通过 `promptAsync` 向原会话追加一次请求。**7.10.0 常驻服务已实测续做**。单次 `kilo run` 可能提前退出，VS Code 扩展待验证。 |
+| **Devin Local** · `devin` | 本地 CLI / Desktop 的 `Stop` 返回 `block`。已测协议。项目和用户配置结构不同，未覆盖云端任务。 |
+| **Factory Droid** · `droid` | `Stop` 返回 `block`，原因供下一轮处理。已测协议。事件缺少工作目录时取钩子进程目录。 |
+| **Kiro** · `kiro` | v1 钩子文件发送一次结束反馈。实验接入。CLI V3 支持用户和项目范围，IDE 1.x 仅项目钩子。主 Agent 是否自动继续待验证。 |
+| **Gemini CLI** · `gemini` | `AfterAgent` 返回 `deny` 和原因，项目另写 `GEMINI.md`。已测协议，保留兼容。此入口适用于 Gemini CLI。 |
+
+**实测范围**　“已实测续做”表示真实客户端连接本机固定响应服务，后续请求确实带回了补验原因。“已测协议”表示已核对配置或模拟事件输出。真实模型的修复质量、不同桌面版本和 IDE 扩展仍需在实际环境验证。[查看实测记录](docs/04-validation.md)
+
+### 编辑器与基础接入
+
+这些入口可以给 Agent 提供开发指引。单独使用它们时，Warden 不会在任务结束时要求继续。
+
+| 编辑器或客户端 | 接入范围与选择参数 |
+|---|---|
+| VS Code / Insiders、Zed<br>`vscode`、`zed` | 用户和项目均提供 Skill |
+| IntelliJ IDEA、Android Studio 等 JetBrains IDE<br>`jetbrains` 或 `idea` | 仅项目级提供 `.aiassistant/rules/` |
+| Junie<br>`junie` | 用户和项目均提供 Skill |
+| Windsurf<br>`windsurf` | 用户级提供 Skill，项目另有 `.windsurf/rules/` |
+| Cline<br>`cline` | 仅项目级提供 Skill |
+| Roo Code<br>`roo` | 仅项目级提供 `.roo/rules/` |
+| Grok Build Terminal<br>`grok` | 用户和项目均提供 Skill 和事件记录 |
+
+所有项目接入都会在 `AGENTS.md` 合并一段受管指令。`warden clients --json` 可查看每个入口的 `detected`、`source`、`global`、`project` 和 `mode`。要逐个核对配置文件，请看[客户端路径与事件对照表](docs/03-clients.md)和[适配器源码](warden/clients.py)。
+
+## 工作流程
+
+一次任务有两次检查机会。**第一步由 Agent 主动验证**，尽量在回复前修好问题。**第二步由客户端在结束时核对记录**，发现漏验再把原因交回同一会话。主动验证一次就通过时，无需再多一轮对话。
+
+```mermaid
+flowchart TD
+    A["收到任务 · 记录起点"] --> B["Agent 按项目约定开发"]
+    B --> C{"交付前自检"}
+    C -->|未通过| D["修复并复验"]
+    D --> C
+    C -->|通过| E{"结束时仍有有效记录？"}
+    B -.->|遗漏检查| E
+    E -->|有| F["交付结果"]
+    E -->|可补验| G["原会话继续验证"]
+    G --> C
+    E -->|受限| H["说明未验证范围"]
+    classDef work fill:#112942,stroke:#456889,color:#f2f7ff
+    classDef pass fill:#144c50,stroke:#29988e,color:#eefffb
+    classDef wait fill:#493322,stroke:#c68c52,color:#fff4de
+    class A,B,D work
+    class C,E,F pass
+    class G,H wait
+```
+
+上图展示启用了自动补验的开发任务。只读问答和评审按指令保持只读。没有结束事件的客户端依靠 Agent 主动执行验证。
+
+### 每一部分负责什么
+
+| 组件 | 工作方式 |
+|---|---|
+| [安装器](warden/adapters.py) | 识别命令、应用、部分项目配置和扩展，合并 Skill、指令和钩子。通过本机清单记录受管内容，支持预览和卸载 |
+| [Skill](warden/SKILL.md) | 指导 Agent 阅读相邻代码、明确失败行为、复用现有实现、补有效断言，并在修复后复验 |
+| [工作区](warden/workspace.py)与[检查引擎](warden/engine.py) | 比较文件差异，读取项目策略，识别风险，计算快照摘要，决定是否需要新的验证 |
+| [静态规则](warden/checks.py)与[手册索引](warden/standards.py) | 标注新增问题的文件、行号和规则编号，按主题提供少量需要结合业务判断的提示 |
+| [构建验证器](warden/builds.py) | 选择 Maven 或 Gradle 任务，按授权执行，检查本次 XML 报告，核对目标模块、类和用例 |
+| [结束钩子](warden/delivery.py)与[插件](warden/opencode.js) | 根据任务起点、最终工作区和近期验证记录决定是否请求续做。[Kilo 插件](warden/kilo.js)在正常空闲后追加请求 |
+
+### 为什么能发现漏验
+
+1. **找到工程**。用户级钩子从会话目录向上找 Maven、Gradle 或标准 Java 源码目录，到 Git 根、用户主目录或文件系统根停止。未识别到 Java 工程就退出。同一 Agent 已在项目接入时，用户级钩子让项目配置接管。
+2. **记住任务起点**。常规钩子使用 `SessionStart`、`UserPromptSubmit`、`Stop`，分别对应启动、新需求和结束。客户端有不同事件名时由适配器转换。能识别新需求时，在同一会话中重新记录起点，自动补验消息沿用原任务。
+3. **区分有没有动过代码和要检查哪些文件**。结束时比较任务前后的开发文件变化。实际运行 `verify` 时，Git 工程检查 `HEAD` 与最终工作区的差异，包含已暂存、未暂存和未忽略的新文件。之前未提交的修改也可能影响结果。没有 Git 时遍历工程，排除常见构建与缓存目录。
+4. **比对最终记录**。没有新增开发改动时不请求续做。有改动时，若当前快照缺少验证、存在待修复问题或证据可补，适配器按客户端协议返回原因。钩子本身不启动构建、不改源码，也不会代替 Agent 调用模型。
+
+<details>
+<summary><strong>如何避免反复重试和额外消耗</strong></summary>
+
+- 同一任务中，开发文件状态与缺口类型相同时只请求一次。代码修改或缺口变化后才有机会再次请求。通常最多三次，Kimi、Kiro 和 Kilo 最多一次。客户端自身可能更早停止。
+- 已知缺少工具、包装器不可执行、依赖无法解析或验证超时时，保留未完成状态。能识别出的取消、中断、子会话和仍有后台任务的结束事件会跳过。
+- `plan --focus` 按主题读取手册，每次最多附加两条复核提示。终端报告默认最多显示六条静态问题，完整结果用 `--json` 查看。构建失败只提取必要诊断，不整段回传构建日志。
+- 续做会使用当前 Agent 的模型和上下文。工具无法撤回已显示的流式回复，也无法保证客户端一定接受续做请求。
+
+</details>
+
+## 测试选择与复验
+
+普通任务由 Agent 按需运行以下命令。你也可以在项目根目录手动复核。
+
+| 命令 | 何时使用 |
+|---|---|
+| `warden plan --focus java --focus test` | 看规则提示、现有问题和拟执行的测试。计划不会产生通过记录 |
+| `warden verify` | 执行静态检查，按需复用有效的本机验证记录。不会启动构建，也不会导入手动跑测试留下的旧报告 |
+| `warden verify --run` | 授权按计划运行项目构建，检查新报告。已有匹配的成功记录时可以复用 |
+| `warden verify --run --refresh` | 跳过记录复用，适用于外部数据库、依赖仓库或工具链已变化的情况 |
+
+### 改动怎样决定测试范围
+
+| 变更 | 实际选择 |
+|---|---|
+| 只改 Markdown 等文档 | 不生成 JVM 构建计划，由 Agent 检查内容、链接和示例 |
+| 修改 `Price.java` | 优先找同模块或共享 `tests` 模块中的 `PriceTest`、`PriceTests`。记录实际包名与模块，避免另一个同名类替代 |
+| 改动测试本身 | 常规 `*Test`、`*Tests` 加入必测列表，`*IT` 触发更宽的验证。删除测试会提示缺少替代覆盖 |
+| 常规 Maven 多模块修改 | 能定位受影响模块时用 `-pl` 和 `-am` 连同前置依赖构建。按类筛选用 `-Dtest`，Gradle 用 `test --tests` |
+| 没有匹配用例 | 未配置必测类时可能扩大到模块或整个工程。Agent 仍需确认用例能覆盖这次行为 |
+| 改了 SQL、构建、配置，或命中权限、事务、接口等风险特征 | 扩大验证，Maven 选 `verify`，Gradle 选 `check`。执行前确认集成测试和构建插件的副作用 |
+| 只有前端文件 | 仅做局部静态检查。项目的 lint、类型检查和交互测试需要另行验证 |
+
+选择依据是目录、命名约定、项目策略和改动特征。自定义任务、非标准测试目录和跨服务调用还需 Agent 核对。根目录同时存在两种构建入口或两种都没有时，需要明确正确的构建目录。优先使用项目 Wrapper，否则使用本机工具。
+
+### 测试真的跑了吗
+
+`verify --run` 先记录报告文件状态，构建结束后只检查本次新增或元数据发生变化的 `TEST-*.xml`。支持 Maven Surefire、Failsafe 和 Gradle 的常规报告目录。
+
+- **确认跑对了**。必测类要有通过用例。能从源码定位时，报告里的模块和完整类名都要匹配。
+- **确认结果可信**。没有新报告、零用例、必测类含跳过用例、重试后才通过，都会影响验收。仅凭构建退出码为零不会判为通过。
+- **确认代码没变**。验证前后重新计算摘要。若输入变化，返回 `stale`。工作区、策略、运行时代码、选定环境变量和测试计划都一致时，成功的测试记录可复用 **5 分钟**。默认构建超时也为 300 秒，可用 `--timeout` 调整。
+
+### 如何看检查结果
+
+读取 `warden verify --json` 的 `decision`。已取得的测试证据在 `evidence` 中，处理建议和缺少的条件分别见 `review`、`gaps`。
+
+| 结果 | 退出码 | Agent 下一步 |
+|---|---|---|
+| `checked` | 0 | 已启用的机器检查通过。核对剩余警告、用户需求及未覆盖行为 |
+| `repair` | 1 | 修复阻断项、失败用例或已定位的编译问题，再验证 |
+| `incomplete` | 2 | 补齐测试、报告或运行条件。无法补齐时明确说明范围 |
+| `stale` | 2 | 验证时输入发生改变，对最终工作区重验 |
+
+环境或配置异常也可能直接报错并返回 3。仅在可信且已授权的项目里执行 `--run`。项目包装器、构建插件和测试可能下载依赖或访问外部服务。
+
+## 规范覆盖范围
+
+[90 条静态检测](docs/07-rules.md)检查局部代码模式。[324 条手册复核提示](warden/handbook.tsv)按《Java 开发手册（黄山版）》整理，其中 63 条关联了局部模式检测。两组数字有重合。**手册条款等级与项目是否阻断分开判断。**
+
+| 场景 | 机器可以提示或拦截 | Agent 仍需核实 |
+|---|---|---|
+| 架构与模块 | 分层项目中的服务角色、读写依赖、越层访问 | 真实依赖方向、职责归属、事务边界和调用方 |
+| Java 编码 | 命名、金额比较、集合操作、线程池、异常处理 | 精度、资源上限、空值和业务失败语义 |
+| 接口与安全 | 请求体直接绑定实体、排序参数、SQL 拼接 | 允许写入的字段、资源归属、权限拒绝路径 |
+| 数据库与持久化 | 破坏性迁移、必填列默认值、Mapper 绑定和显式置空 | 存量回填、唯一范围、并发写入、回滚兼容 |
+| 日志与异常 | 直接记录凭据、疑似敏感实参、空 catch、打印堆栈 | 最终渲染、脱敏是否有效、异常链是否完整 |
+| 构建与测试 | 无效 POM、重复依赖、跳过测试、空测试体 | 实际生效版本、断言能否区分修复前后 |
+| 前端协作 | 显式调试断点、类型抑制、部分检查入口被移除 | 类型检查、界面交互与接口契约 |
+
+默认阻断直接记录指定凭据变量、POM XML 解析失败和显式前端调试断点。其他命中多为提示。检查器按文件、规则编号与命中文本的出现次数扣除已有匹配，减少存量问题干扰。文本检测无法还原完整类型和跨文件调用关系，代码重排也可能影响结果。
+
+### 按需查规则
+
+```sh
+warden rules BigDecimal
+warden rules 并发 --strength 强制
+warden plan --focus api --focus security
+```
+
+例如，`JAVA.MONEY.EQUALS` 会提醒 Agent 确认 `BigDecimal` 的比较语义。业务认为 `3.0` 和 `3.00` 等价时，可用 `a.compareTo(b) == 0`。若业务需要区分小数位数，改成数值比较反而会改变行为。
+
+`--focus` 可重复，支持 `architecture`、`java`、`build`、`api`、`query`、`database`、`logging`、`security`、`test`、`review`、`frontend`。它只调整本次复核提示。机器检查范围仍由实际变更和项目策略决定。
+
+### 让项目约定参与验收
+
+| 项目策略 | 适合的工程 | 复核重点 |
+|---|---|---|
+| `general` | 默认，沿用现有结构 | 输入、异常、日志和关键回归 |
+| `layered` | 已明确服务分层的工程 | 服务角色、领域读写边界和基础访问 |
+| `modular` | 已有模块和映射约定的工程 | 枚举编码、查询构造、持久化和测试命名 |
+
+如果团队确认高层服务不能直接依赖持久层，并要求 `PriceTest` 参加回归，在该工程运行以下命令。请将示例类名换成实际存在的测试类。
+
+```sh
+warden configure --profile layered \
+  --block JAVA.ARCH.PERSISTENCE_BOUNDARY --require PriceTest
+```
+
+策略按工作区保存在本机。`--block` 使用检测编号，`--require` 使用简单测试类名，两者可以重复并累加。请先用正反例核对规则的适用性，再由项目负责人决定是否升级为阻断项。[查看重置选项](docs/usage.md#绑定项目约定)
+
+## 确认接入生效
+
+在实际开发的工程运行 `warden doctor`。下面示例中，Codex 收到了补验要求并再次结束，Claude Code 还没触发过钩子。
 
 ```text
   ✓ Codex · L4 · 同一会话已收到 SessionStart 和 Stop，曾请求补验
@@ -78,152 +333,66 @@ python -I .\java-warden.pyz install --global
   › Claude Code · L1 · 已配置钩子，等待新会话触发
 ```
 
-**文件完整**只说明配置已就绪。[L1 至 L4](docs/03-clients.md#读懂诊断) 表示观察到的证据。一次主动检查就通过的任务不需要为了升级而再跑。启动和结束事件配对才说明钩子运行过。代码是否通过检查，请看 [`warden verify` 的结果](#如何看检查结果)。
+| 记录 | 可以确认什么 |
+|---|---|
+| **L0** | 接入文件不完整或需要检查，先处理诊断提示 |
+| **L1** | 受管配置完整，尚无足够的运行记录 |
+| **L2** | 当前工程快照已有近期检查记录，需另看是否通过 |
+| **L3** | 已观察到客户端续做后的结束事件，仍可能存在失败或缺口 |
+| **L4** | 续做结束时检查通过，当前快照仍匹配该通过记录 |
 
-## 实际效果
-
-> 订单价格等于上限时也应该允许通过，帮我修复这个边界问题。
-
-上限是 `3` 时，测试价格 `2` 无法区分 `<` 和 `<=`。在 `PriceTest` 里断言 `within(3, 3)` 应为真，才能让旧实现暴露这个问题。
-
-![价格上限回归测试。旧实现使用小于，PriceTest.java 第 5 行失败。改成小于等于后，一个测试通过，零个跳过。再次检查相同输入时复用结果。](docs/assets/boundary.svg)
-
-**交付示例**
-
-> 已修复价格等于上限时被拒绝的问题。`PriceTest` 在旧实现上复现了问题，修复后 1 个用例通过，0 个跳过。
+**首次就通过的任务停在 L2 很正常。** 判断代码是否通过看 `verification=checked`。判断具体客户端是否工作看 `hook_events`。一份工程检查记录可以被多个客户端看到，不能据此认定每个客户端都触发过钩子。
 
 <details>
-<summary>复现这个 Maven 样例</summary>
+<summary><strong>如何解读 warden doctor --json</strong></summary>
 
-在本仓库根目录运行，需要 Python 3.9+、JDK 17+ 和 Maven。样例使用临时工程，首次运行可能下载依赖。
-
-```sh
-python3 tools/smoke_maven.py
-```
-
-[样例脚本](tools/smoke_maven.py)先触发失败，再应用已知修复，核对测试报告和缓存失效。它证明检查器能区分修复前后的结果。客户端收到补验请求的实验见[验收记录](docs/04-validation.md)。
-
-</details>
-
-## 客户端支持
-
-能读取 Skill 或项目指令、运行本地命令并修改代码的 Agent，就可以主动检查和修复。要在遗漏检查时自动补验，客户端还需提供会话事件，并允许同一个 Agent 继续执行。
-
-**18 个适配目标**，同一客户端的桌面端、命令行和 IDE 扩展按实际执行环境判断。下表说明本项目已经验证到哪一步。
-
-| 客户端 | 接入与实测 |
+| 字段 | 读法 |
 |---|---|
-| Codex、Claude Code、Qwen Code | 真实 CLI 已在遗漏验证后收到补验要求。适用于本地代码会话，包括使用相应后端的 ChatGPT.app 和 Claude Desktop Code 页 |
-| OpenCode | CLI 2.6.7 已实测进入空闲前继续执行，依赖实验插件接口 |
-| Kilo Code | 7.10.0 常驻服务已实测在正常结束后追加请求。单次 `kilo run` 可能先退出 |
-| ZCode、Kimi Code | 已核对 ZCode 技能发现、Kimi 启动事件。完整续跑待实测，Kimi 非交互试验未收到 Stop |
-| GitHub Copilot、Cursor / Grok Build、Antigravity | 已验证协议。VS Code 取决于所选 Agent。Grok Build 新版终端仅记录结果 |
-| TRAE IDE、TraeCode CLI 2.0、Qoder、Factory Droid、Devin Local | 已验证配置、任务事件和补验输出。支持 TRAE 和 Qoder 的国内版配置 |
-| WorkBuddy / CodeBuddy Code、Kiro | 实验接入，需按版本核对钩子与反馈效果 |
-| Gemini CLI | 保留 `AfterAgent` 续跑协议，兼容维护 |
+| `verification` | 当前工程的有效结论。`none` 表示没有记录，`expired` 表示记录过期或快照不同 |
+| `paired` | 在 `hook_events.codex` 下查看是否已在同一会话收到启动与结束事件 |
+| `blocked` / `continued` | 前者说明曾发出补验要求，后者说明收到带续做标记的结束事件 |
+| `delivery` | `requested` 表示已请求补验，`stalled` 表示没有进展，`limit` 表示达到上限，`unavailable` 表示缺少构建条件 |
+| `runtime_verified` | 所有已配置自动入口都出现过配对记录时才为真。若只常用一个客户端，优先查看其单独记录 |
 
-回环实测使用真实客户端和本机固定响应，验证了宿主会把补验要求传回下一轮。真实模型能否正确修复、各桌面端和 IDE 能否触发，仍要看具体任务和环境。普通聊天、容器和云端任务不会自动继承本机配置。
-
-[查看全部选择参数、配置位置和版本限制](docs/03-clients.md) · [核对各端实测记录](docs/04-validation.md)
-
-## 工作流程
-
-```mermaid
-flowchart TD
-    A["Agent 按项目约定开发"] --> B{"本地检查"}
-    B -->|发现问题| C["修复代码"]
-    C --> B
-    B -->|检查通过| D["交付结果"]
-    B -->|证据不足| E["补充验证"]
-    E --> B
-    E -->|无法继续| F["说明限制"]
-    classDef agent fill:#112942,stroke:#456889,color:#f2f7ff
-    classDef check fill:#144c50,stroke:#29988e,color:#eefffb
-    classDef pending fill:#493322,stroke:#c68c52,color:#fff4de
-    class A,C agent
-    class B,D check
-    class E,F pending
-```
-
-[Skill](warden/SKILL.md) 指导 Agent 选择规则、修复和复验。钩子只比对工作区变化和本地验证记录，不自行运行构建。相同代码和相同缺口只提醒一次。修复后若仍缺少验证，允许再次请求。多数客户端每个任务最多三次，Kimi、Kiro 和 Kilo 最多一次。用户取消或缺少权限时，Agent 应停止并说明限制。
-
-### 怎样控制测试和上下文开销
-
-| 场景 | 检查范围 |
-|---|---|
-| 只改文档 | 不启动 JVM，由 Agent 核对链接和示例 |
-| 修改一个 Java 类 | 优先匹配同模块或共享 `tests` 模块的测试。找不到合适用例时，可能扩大到模块或整个工程 |
-| 权限、数据库或构建变更 | 根据实际差异扩大验证范围，提醒核对拒绝路径、兼容性和调用方 |
-| 重复检查 | 工作区、策略、环境与测试计划匹配时，可复用 5 分钟内的成功记录 |
-
-外部依赖有变化时，用 `warden verify --run --refresh` 强制重验。Agent 按任务查询相关条款，终端默认最多列出六条问题。补验和修复仍会消耗当前 Agent 的上下文。
-
-### 如何看检查结果
-
-日常由 Agent 执行。手动复核时请进入工程根目录。运行测试需要项目对应的 JDK 和 Maven 或 Gradle，也可使用项目自带的 Maven Wrapper 或 Gradle Wrapper。
-
-| 命令 | 作用 |
-|---|---|
-| `warden plan --focus java` | 查看检查重点、拟执行的测试和已有问题 |
-| `warden verify` | 静态检查并核对已有报告，不启动构建 |
-| `warden verify --run` | 允许按计划运行项目构建和测试，只在可信且已获授权的工程使用 |
-
-`warden verify --json` 返回 `decision`。如果测试全部跳过、必测类未执行或报告没有更新，即使构建退出码为零，验证也不通过。
-
-| `decision` | 退出码 | 下一步 |
-|---|---|---|
-| `checked` | 0 | 本次机器检查通过，仍需核对警告和需求行为 |
-| `repair` | 1 | 修复阻断项或失败用例，再验证 |
-| `incomplete` | 2 | 缺少必要证据，补验或说明限制 |
-| `stale` | 2 | 验证期间输入改变，按最终工作区重新检查 |
-
-Git 工程对比 `HEAD` 与最终工作区，包含未忽略的新文件和已有未提交改动。检查器无法单独证明架构、鉴权或业务语义正确。前端只做局部静态提示。
-
-## 规范覆盖范围
-
-通用版提供 [90 条静态检测](docs/07-rules.md)，覆盖 Java、构建、数据库、测试和前端。另按《Java 开发手册（黄山版）》整理了 [324 条复核提示](warden/handbook.tsv)，其中 63 条有局部模式检测。**手册中的“强制”是条款等级。是否阻断交付取决于检查规则和项目设置。**
-
-例如，运行 `warden rules BigDecimal` 可以查到 `JAVA.MONEY.EQUALS`。这条规则提醒 Agent 核对 `a.equals(b)` 的意图。若业务认为 `3.0` 和 `3.00` 等价，可用 `a.compareTo(b) == 0`。若小数位数也有含义，就要保留这种差异。
-
-<details>
-<summary><strong>让项目约定参与验收</strong></summary>
-
-通用版默认阻断直接记录指定凭据变量、POM 语法错误和前端调试断点。默认策略为 `general`。分层项目可选 `layered`，模块化项目可选 `modular`。如果团队要求高层服务不能直接依赖持久层，且项目已有 `PriceTest`，可以运行以下命令。
-
-```sh
-warden configure --profile layered \
-  --block JAVA.ARCH.PERSISTENCE_BOUNDARY --require PriceTest
-```
-
-这会把对应检查提升为阻断项，并将 `PriceTest` 加入必测列表。自定义规则和必测类会累加，修改前请确认团队约定。[查看策略说明和重置选项](docs/usage.md)
+事件来自本机回调，无法证明客户端身份、用户授权或模型已经理解需求。机器检查通过也不能代替业务验收。
 
 </details>
 
 ## 常见问题
 
 <details>
-<summary><strong>装好了，但找不到 warden 或没有自动检查</strong></summary>
+<summary><strong>安装成功，为什么没有自动检查</strong></summary>
 
-- 先运行 `~/.local/bin/warden --version`。能显示版本时，将 `~/.local/bin` 加入当前终端的 `PATH`。
-- 运行 `warden doctor --global` 查看用户接入。若提示自动检查休眠，从含 `pom.xml`、Gradle 构建文件或标准 Java 源码目录的工程打开会话。深层独立模块可从模块目录打开。
-- 若只有配置记录，检查当前客户端是否支持钩子，以及是否已审核。`warden doctor --json` 中的 `runtime_verified` 需要所有已配置自动钩子的客户端都完成配对。只用一个客户端时，请查看它自己的 `hook_events`。
+1. 运行 `~/.local/bin/warden --version`，若能找到命令，将 `~/.local/bin` 加入当前终端的 `PATH`。Windows 使用 `warden.cmd`。
+2. 运行 `warden clients` 确认 Agent，运行 `warden doctor --global` 检查用户接入。若该 Agent 也接入了项目，请在工程中执行 `warden doctor` 核对项目范围。项目只装 Skill 时，用户钩子也会让位。
+3. 检查钩子信任和插件开关，然后打开新会话。若显示自动检查休眠，进入含 `pom.xml`、Gradle 构建文件或标准 Java 源码目录的工程。深层独立模块从模块目录打开。
+4. 如果客户端缺少续做能力，仍可让 Agent 读取 `java-warden` Skill，在交付前执行 `warden verify --run` 并处理结果。
 
 </details>
 
 <details>
-<summary><strong>如何更新、切换版本或增加客户端</strong></summary>
+<summary><strong>如何更新、添加客户端或关闭自动补验</strong></summary>
 
-更新到最新发行版时，重新执行顶部对应版本的安装命令。已有 `warden` 命令时，也可以直接管理本机接入。
+更新发行版本时重新执行[顶部安装命令](#快速安装)。重复运行已安装的本机命令用于修改接入设置。已有接入会保留，新客户端可按需添加。
 
 | 目的 | 命令 |
 |---|---|
-| 交互选择客户端 | `warden install --global -i` |
-| 保留 Skill，移除 Warden 用户级钩子 | `warden install --global --no-hooks` |
-| 给指定工程添加项目钩子 | `warden install --project . --hooks` |
-| 验码切换到内部版 | `warden install --global --internal` |
-| 切回通用版 | `warden install --global --public` |
+| 交互选择并预览 | `warden install --global -i` |
+| 添加两个客户端 | `warden install --global --agents codex,claude` |
+| 保留 Skill，移除用户级 Warden 钩子 | `warden install --global --no-hooks` |
+| 为当前工程启用钩子 | `warden install --project . --hooks` |
+| 预览重新安装的影响 | `warden install --global --dry-run` |
 
-同一客户端已接入项目时，项目配置优先。若旧版只保存了目录摘要，请在原工程用 `--project .` 指定位置。同版升级遇到受管文件冲突，核对后可用 `--overwrite` 先备份再覆盖。
+受管内容被手动编辑后，先核对冲突。确认可以替换时用 `--overwrite` 备份后覆盖。要减少客户端数量，可先卸载对应范围再重新选择。
+
+</details>
+
+<details>
+<summary><strong>哪些信息留在本机，哪些可能进入模型上下文</strong></summary>
+
+安装记录、策略、备份和验证记录默认在 `~/.local/state/java-warden/`，按工作区目录摘要区分。可用绝对路径 `XDG_STATE_HOME` 改变状态根。会话记录保存事件、摘要和状态，不保留对话原文或源码。配置备份可能含原设置，请妥善保管。
+
+Warden 的检查器不额外上传代码。当前 Agent 读取的代码、诊断和补验提示仍受该客户端的数据处理方式影响。遇到符号链接、子模块、合并冲突或超过 2 MiB 的待检查文件，应核对报告中的缺口。
 
 </details>
 
@@ -236,14 +405,14 @@ warden configure --profile layered \
 | 用户级 Skill 和钩子 | `warden uninstall --global` |
 | 命令本身 | `warden uninstall --cli-only` |
 
-先移除用户级接入，再删除命令。卸载时会保留用户后续编辑，出现 `partial` 时请检查列出的冲突文件。卸载前请保留原工程路径与本机状态。
+先移除接入，最后移除命令。在原工程目录执行项目卸载，保留本机状态直到卸载完成。遇到用户后续编辑，卸载器会保留冲突内容并报告 `partial`。
 
 </details>
 
 ## 开发与贡献
 
-欢迎提供误报、漏检、测试范围过大或客户端兼容问题的最小复现。请移除凭据及内部项目内容。开发和测试步骤见[贡献指南](CONTRIBUTING.md)。
+欢迎提交误报、漏检、测试范围过大或客户端兼容问题的最小复现。请移除凭据和真实项目数据。开发与测试步骤见[贡献指南](CONTRIBUTING.md)。
 
-[规则清单](docs/07-rules.md) · [命令参考](docs/usage.md) · [设计文档](docs/README.md) · [发布流程](.github/workflows/release.yml) · [安全反馈](SECURITY.md)
+[命令参考](docs/usage.md) · [检测清单](docs/07-rules.md) · [设计文档](docs/README.md) · [发布流程](.github/workflows/release.yml) · [安全反馈](SECURITY.md)
 
-通用代码和文档采用 [MIT](LICENSE)。[内部规则](distribution/NOTICE.md)由原权利人保留权利。
+源代码与项目文档采用 [MIT](LICENSE)。[许可范围与第三方声明](distribution/NOTICE.md)

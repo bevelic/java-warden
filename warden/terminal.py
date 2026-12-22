@@ -64,7 +64,6 @@ def intro():
         ("install --global", "跨 Java 工程自动接入，默认启用钩子"),
         ("install -i", "交互选择客户端，确认后安装"),
         ("install --hooks", "自动接入，启用项目钩子"),
-        ("install --internal", "验码安装内部版"),
         ("rules BigDecimal", "按关键字查规范与检查依据"),
         ("doctor", "查看安装状态与钩子触发记录"),
         ("plan --focus query", "按任务选择规范和测试范围"),
@@ -130,7 +129,7 @@ def preflight(result):
     if result.get("hook_warning"):
         line("warn", result["hook_warning"])
     if result.get("switch"):
-        line("info", "已检测到另一版本，预检通过后将自动替换")
+        line("info", "将重新安装受管文件，请核对影响范围")
     elif result["upgrade"]:
         line("info", "已有安装，将更新受管内容并保留用户设置")
     print()
@@ -189,11 +188,7 @@ def result(data, root, action):
             None if user else root,
         )
         if user:
-            line(
-                "info",
-                "用户全局接入 · "
-                + ("内部版" if data.get("edition") == "internal" else "通用版"),
-            )
+            line("info", "用户全局接入")
             if status in ("installed", "attention"):
                 line(
                     "info",
