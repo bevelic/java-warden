@@ -29,7 +29,12 @@ with (
     zipfile.ZipFile(directory / "java-warden.pyz") as base,
     zipfile.ZipFile(artifact, "w") as package,
 ):
-    if set(base.namelist()) != set(files) | {"__main__.py", "edition.py", "LICENSE"}:
+    if set(base.namelist()) != set(files) | {
+        "__main__.py",
+        "edition.py",
+        "LICENSE",
+        "bootstrap.py",
+    }:
         raise ValueError("Update the shared runtime file list")
 
     def put(name, content):
@@ -39,6 +44,7 @@ with (
 
     put("__main__.py", main)
     put("payload.sealed", sealed)
+    put("launcher.pyz", (directory / "java-warden.pyz").read_bytes())
     put("LICENSE", base.read("LICENSE"))
     put("NOTICE.md", (root / "distribution/NOTICE.md").read_bytes())
     for name in files:

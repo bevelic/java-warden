@@ -97,6 +97,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_auto(self):
+        self.a.desktop = lambda n: False
         with patch.object(
             self.a.shutil,
             "which",

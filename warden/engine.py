@@ -11,6 +11,7 @@ import adapters
 import builds
 import checks
 import edition
+import standards
 import workspace as ws
 
 PROFILES = {
@@ -95,8 +96,20 @@ def findings(path, old, new, profile):
         for issue in checks.check(path, text, profile):
             number = issue["line"]
             line = lines[number - 1].strip() if 0 < number <= len(lines) else ""
+            if issue["id"].startswith("JAVA.LOG.") and "(" in line:
+                line = (
+                    "\n".join(lines[number - 1 : number + 12]).split(";", 1)[0].strip()
+                )
             yield (issue["id"], line), issue
 
+    if ws.frontend_guard(path) and old.strip() and not new.strip():
+        yield {
+            "file": path,
+            "id": "FRONTEND.GUARD_REMOVED",
+            "line": 1,
+            "level": "warn",
+            "message": "ESLint 或 Husky 检查入口被移除，确认等效替代已生效",
+        }
     prev = Counter(k for k, _ in keys(old)) if old else Counter()
     for key, issue in keys(new):
         if prev[key]:
@@ -154,6 +167,8 @@ def assess(root, snap):
                 finding["level"] = "error"
             if finding["id"] in GUARDS:
                 result["review"].append("核实测试或数据兼容性未被削弱")
+            if finding["id"] in standards.REFERENCES:
+                finding["ref"] = standards.REFERENCES[finding["id"]]
             result["issues"].append(finding)
     if "frontend" in kinds:
         result["review"].append(

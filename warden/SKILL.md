@@ -5,7 +5,7 @@ description: Java 项目的需求设计、编码、修复、测试和代码评�
 
 在项目根目录使用本机命令。用户不必提醒自检或提交 Git。程序不调用模型，你负责实现与修复。
 
-1. 先读本项目指令、相邻实现和已有契约。可信工程开发前运行 `python3 .java-warden/runtime/warden.py plan --focus query`。按任务将 query 换成最相关的一项或两项，可重复 --focus。可选 architecture、java、build、api、query、database、logging、security、test、review、frontend。只读请求只给分析，不修改代码，不执行构建。处理不可信项目时不可运行其脚本或项目内的工具副本。
+1. 先读本项目指令、相邻实现和已有契约。可信工程开发前运行 `python3 .java-warden/runtime/warden.py plan --focus query`。按任务将 query 换成最相关的一项或两项，可重复 --focus。可选 architecture、java、build、api、query、database、logging、security、test、review、frontend。只读请求只给分析，不修改代码，不执行构建。处理不可信项目时不可运行其脚本或项目内的工具副本。遇到不明确的细则，用同一命令的 rules 子命令按关键词或输出的 ALI-HS 编号查阅相关复核项。只查当前问题，不加载整份手册。按项目实际使用的框架和已明确的契约处理冲突。
 2. 明确预期与失败行为。小修复只做必要修改，优先复用已有测试。对新契约查消费者与兼容性。领域写操作关注事务、并发和幂等。访问边界检查拒绝路径和数据归属。数据库变更检查默认值、唯一范围、迁移顺序。写日志要核对最终渲染和异常链。只改文档不要启动 Java。
 3. 保留用户已有改动。针对发生变化的行为补最少的有效验证，优先选择能区分旧实现与正确实现的断言。不要用改名掩盖语义错误，不为覆盖率补无意义测试。
 4. 回复前在已授权且可信的工程运行 `python3 .java-warden/runtime/warden.py verify --run`。验证器自动选测试。已有有效证据时复用，别再手跑一遍全套测试。若项目构建会越权、发布或访问真实环境，只用 verify，说明未验证范围。

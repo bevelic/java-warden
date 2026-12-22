@@ -2,6 +2,34 @@
 
 [首页](../README.md) · [内部版](fincone.md) · [规则目录](07-rules.md)
 
+## 先装命令，再选项目
+
+```sh
+curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh | sh -s -- --cli-only
+warden
+warden doctor
+```
+
+安装后默认位置为 `~/.local/bin/warden`。如果 shell 找不到命令，先运行 `~/.local/bin/warden --version`。可在当前终端执行 `export PATH="$HOME/.local/bin:$PATH"`。安装器不会自行改 shell 启动文件，也不会替换其他同名程序或写入链接目录。
+
+Windows 原生终端先[下载通用包](https://github.com/bevelic/java-warden/releases/latest/download/java-warden.pyz)，确认 `python` 是 Python 3.9 或更新版本。PowerShell 示例只为当前窗口补充 PATH。
+
+```powershell
+python -I .\java-warden.pyz install --cli-only
+$env:Path = "$HOME\.local\bin;$env:Path"
+warden --version
+```
+
+Windows 原生入口使用 `warden.cmd`，提供命令和 Skill。自动钩子请在 WSL 的项目和工具环境中单独配置。不要在 Windows 和 WSL 交替管理同一工作树。Linux、WSL 和 macOS 原生钩子要求宿主的 PATH 可运行 `python3`。
+
+进入项目后选一种接入方式。`warden install -i` 支持终端交互，`--agents auto` 跳过未检测到的客户端。指定 `--agents codex,claude` 可以添加客户端。重复安装保留已接入项和原钩子开关，`--no-hooks` 移除本工具管理的钩子。需要删减客户端时先卸载该项目再选择。`warden install --fincone --hooks` 走内部版验码流程。
+
+- 预览用 `warden install --dry-run --hooks`。`--overwrite` 对外部改过的受管内容先做本机备份。已有的其他钩子和标记块以外的指令继续保留。冲突标记或来源未知的同名文件会停止安装。
+- 更新命令请重新执行上方下载脚本。再从项目内运行 `warden install` 更新通用版，或 `warden install --fincone` 验码更新内部版。只重复执行本机命令时使用当前命令已有的版本。
+- 在 Git、Maven、Gradle 或已接入的项目子目录可向上定位根。多层仓库或没有常规构建入口时用 `--project` 指定根目录。安装器不会将主目录和文件系统根目录当作工程。
+- 默认以中文输出，交互终端自动着色。`NO_COLOR=1`、重定向和 `--json` 不带颜色。脚本读取结果请传 `--json`，交互模式和机器输出互斥。单独执行 `warden uninstall --cli-only` 删除用户命令，不影响工程配置。
+- `warden rules` 查看复核章节，`warden rules 并发 --strength 强制` 检索条款，`warden rules --all` 显示全部。`plan --focus` 按主题附带最多两条额外复核提示。检测器编号可用于 `--block`，手册编号仅用于查阅。
+
 ## 从源码接入
 
 在本仓库运行。需要 Python 3.9+ 和 Git。已在 macOS 验证，示例中的路径换成受信任的业务仓库根目录。首次使用可附加 `--dry-run` 预览。
@@ -10,15 +38,15 @@
 python3 warden/warden.py install --project /path/to/project --agents auto --hooks
 ```
 
-已有单文件包时将命令中的 `warden/warden.py` 换成该包路径即可，目标机无需克隆本仓库。用 `python3 tools/package.py` 可在本机生成 `local/java-warden.pyz`。安装只写项目文件和按项目隔离的本地状态，不修改全局客户端配置或构建。建议先在试点工作树使用。
+已有单文件包时将命令中的 `warden/warden.py` 换成该包路径即可，目标机无需克隆本仓库。用 `python3 tools/package.py` 可在本机生成 `local/java-warden.pyz`。源码入口只写项目文件和按项目隔离的本地状态。发行包还会安装用户命令，可用 `--no-cli` 跳过，不修改全局客户端配置或构建。建议先在试点工作树使用。
 
 | 客户端 | 项目入口 | 当前交付前保障 |
 |---|---|---|
 | Codex | AGENTS.md 与 .agents/skills | 可选 SessionStart 和 Stop。隔离环境中实际发现中文名，仍须客户端信任项目和钩子 |
-| Claude Code | CLAUDE.md 与 .claude/skills | 可选 SessionStart 和 Stop。已验证配置合并与模拟事件 |
+| Claude Code | CLAUDE.md 与 .claude/skills | 可选 SessionStart 和 Stop。已在隔离项目观察真实客户端回调和续做请求 |
 | Kimi Code、ZCode、OpenCode | AGENTS.md 与各自的 .kimi、.zcode、.opencode 下的 skills | 通过指令主动执行，暂未安装原生结束钩子 |
 
-`auto` 根据 PATH 及项目目录初选。可以明确指定 `--agents codex,claude,kimi,zcode,opencode` 或其中一部分。安装后开启新会话并按客户端提示确认信任。多端共享工程时还需核对兼容目录和同名技能的实际优先级。安装包不会代替用户信任项目。
+`auto` 根据 PATH、macOS 应用、安装记录及具体配置文件初选。可以明确指定 `--agents codex,claude,kimi,zcode,opencode` 或其中一部分。安装后开启新会话并按客户端提示确认信任。多端共享工程时还需核对兼容目录和同名技能的实际优先级。安装包不会代替用户信任项目。
 
 ## 一次小改动
 
@@ -62,7 +90,7 @@ python3 warden/warden.py doctor --project /path/to/project
 python3 warden/warden.py uninstall --project /path/to/project
 ```
 
-- 诊断只确认受管文件，不能代替客户端实际运行。安装写入 .java-warden/runtime、项目指令标记块、各端技能及所选钩子。钩子涉及 .codex/hooks.json、.claude/settings.local.json，命令含本机绝对路径。检查 Git 差异，勿将本机路径带入共享配置。
-- 备份、策略和记录默认存于 `~/.local/state/java-warden/<工作区摘要>/`，可用绝对路径 XDG_STATE_HOME 改变状态根。备份可能含原有设置，保持私有。不要在卸载前移动工程或清除状态。受管文件有外部编辑时拒绝覆盖。卸载保留后续用户修改，冲突时报告 partial。改变客户端组合或钩子开关前先记下配置，卸载后重新安装。
+- 诊断核对受管文件及实际收到的事件。同一会话出现 SessionStart 和 Stop 才计入配对记录，配置更改后重新观察。事件来自本机标准输入，不能证明宿主身份或授权，也不能证明 Agent 已修复问题。安装写入 .java-warden/runtime、项目指令标记块、各端技能及所选钩子。钩子涉及 .codex/hooks.json、.claude/settings.local.json，命令含本机绝对路径。检查 Git 差异，勿将本机路径带入共享配置。
+- 备份、策略和记录默认存于 `~/.local/state/java-warden/<工作区摘要>/`，可用绝对路径 XDG_STATE_HOME 改变状态根。备份可能含原有设置，保持私有。不要在卸载前移动工程或清除状态。受管文件有外部编辑时拒绝覆盖。卸载保留后续用户修改，冲突时报告 partial。备份文件 backup-*.json 按相对路径保存十六进制原始字节。
 - Git 根目录按 HEAD 与最终工作区比较，包含未跟踪且未忽略的文件。未提交的已有修改可能同时影响检查，禁止顺手改用户代码。无 Git 时检查非构建目录中的文件。无法代替提交区验证、独立评审或针对恶意客户端的隔离。暂不接管最终回复通道。
 - 完整复现见[验收记录](04-validation.md)与[四组 Java 实验](../research/probe/README.md)。设计文档还包含长期目标，当前接口以命令帮助为准。

@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,10 @@ from pathlib import Path
 NAME = "java-warden-fincone.pyz"
 URL = "https://github.com/bevelic/java-warden/releases/latest/download/"
 FILES = (
+    "terminal.py",
+    "command.py",
+    "standards.py",
+    "handbook.tsv",
     "adapters.py",
     "builds.py",
     "checks.py",
@@ -24,7 +29,7 @@ FILES = (
     "workspace.py",
     "SKILL.md",
 )
-TICKET = "5jNpf7u10cCuSAG9HYsThIz62nio6Hdf0mXNG4UpCM4/3HwreNX5j8pTdPjac8wUrl3Yz/NVBtLJfQkpts7977yogg8CYynJSS2whA=="
+TICKET = "4xAfE6pvtfqsFVu57tNCsBlIdsHnr1gx0FrrkCRUVuusob+KEl57OyP/wpu7wXGwSvnmMR9alvDqu38hi319Vn21pubz1ezpxx6HVA=="
 # The built-in crypto implementation performs both key derivation and authenticated decryption.
 OPEN = r"""
 const { scryptSync, createDecipheriv } = require('node:crypto');
@@ -119,10 +124,15 @@ def main():
         "uninstall",
         "doctor",
         "configure",
+        "rules",
         "plan",
         "verify",
     }:
         raise ValueError("请用 --help 查看使用方法")
+    if not shutil.which("node"):
+        raise ValueError("内部版需要 Node.js，请安装后再执行。")
+    if online and not shutil.which("curl"):
+        raise ValueError("在线安装需要 curl，也可下载加密包离线使用。")
     secret = access()
     if online:
         expected = unlock(secret, base64.b64decode(TICKET), "download")
@@ -147,9 +157,10 @@ def main():
         with tempfile.TemporaryDirectory(prefix="fincone-") as tmp:
             folder = Path(tmp)
             (folder / "edition.py").write_bytes(extension)
+            (folder / "launcher.pyz").write_bytes(archive.read("launcher.pyz"))
             for name in FILES:
                 (folder / name).write_bytes(archive.read("core/" + name))
-            command = "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_path(sys.path[0]+'/warden.py',run_name='__main__')"
+            command = "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); sys._warden_archive=sys.path[0]+'/launcher.pyz'; runpy.run_path(sys.path[0]+'/warden.py',run_name='__main__')"
             return subprocess.run(
                 [sys.executable, "-I", "-c", command, tmp, *args], check=False
             ).returncode

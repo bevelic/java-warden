@@ -2,45 +2,52 @@
 
 import re
 import xml.etree.ElementTree as ET
+from bisect import bisect_right
 from pathlib import PurePath
 
 import edition
+import standards
 
-RULES = edition.RULES | {
-    "JAVA.API.ENTITY_BINDING",
-    "JAVA.DATA.REQUEST_SORT",
-    "JAVA.EXCEPTION.RETURN_FINALLY",
-    "JAVA.TRANSACTION.PRIVATE",
-    "BUILD.INVALID_POM",
-    "BUILD.TEST_BYPASS",
-    "DB.DESTRUCTIVE_MIGRATION",
-    "DB.REQUIRED_COLUMN_DEFAULT",
-    "FRONTEND.DEBUGGER",
-    "FRONTEND.EXPLICIT_ANY",
-    "FRONTEND.TYPE_SUPPRESSION",
-    "JAVA.API.NULL_OPTIONAL",
-    "JAVA.ARCH.PERSISTENCE_BOUNDARY",
-    "JAVA.ARCH.READ_WRITE_DEPENDENCY",
-    "JAVA.ARCH.SERVICE_ROLE",
-    "JAVA.CONCURRENCY.EXECUTORS",
-    "JAVA.CONCURRENCY.RAW_THREAD",
-    "JAVA.EXCEPTION.EMPTY_CATCH",
-    "JAVA.EXCEPTION.PRINT_STACK",
-    "JAVA.LOG.CONCATENATION",
-    "JAVA.LOG.DIRECT_SECRET",
-    "JAVA.LOG.FLUENT_SECRET",
-    "JAVA.LOG.SENSITIVE_ARGUMENT",
-    "JAVA.LOG.STANDARD_OUTPUT",
-    "JAVA.MODEL.ENUM_FIELD",
-    "JAVA.ORM.BATCH",
-    "JAVA.ORM.EXPLICIT_NULL",
-    "JAVA.ORM.LAMBDA_QUERY",
-    "JAVA.ORM.RAW_EXPRESSION",
-    "JAVA.QUERY.COLLECTION_GET",
-    "JAVA.QUERY.GET_OPTIONAL",
-    "TEST.CLASS_SUFFIX",
-    "TEST.DISABLED",
-}
+RULES = (
+    edition.RULES
+    | standards.RULES
+    | {
+        "JAVA.API.ENTITY_BINDING",
+        "JAVA.DATA.REQUEST_SORT",
+        "JAVA.EXCEPTION.RETURN_FINALLY",
+        "JAVA.TRANSACTION.PRIVATE",
+        "BUILD.INVALID_POM",
+        "BUILD.TEST_BYPASS",
+        "DB.DESTRUCTIVE_MIGRATION",
+        "DB.REQUIRED_COLUMN_DEFAULT",
+        "FRONTEND.DEBUGGER",
+        "FRONTEND.GUARD_REMOVED",
+        "FRONTEND.EXPLICIT_ANY",
+        "FRONTEND.TYPE_SUPPRESSION",
+        "JAVA.API.NULL_OPTIONAL",
+        "JAVA.ARCH.PERSISTENCE_BOUNDARY",
+        "JAVA.ARCH.READ_WRITE_DEPENDENCY",
+        "JAVA.ARCH.SERVICE_ROLE",
+        "JAVA.CONCURRENCY.EXECUTORS",
+        "JAVA.CONCURRENCY.RAW_THREAD",
+        "JAVA.EXCEPTION.EMPTY_CATCH",
+        "JAVA.EXCEPTION.PRINT_STACK",
+        "JAVA.LOG.CONCATENATION",
+        "JAVA.LOG.DIRECT_SECRET",
+        "JAVA.LOG.FLUENT_SECRET",
+        "JAVA.LOG.SENSITIVE_ARGUMENT",
+        "JAVA.LOG.STANDARD_OUTPUT",
+        "JAVA.MODEL.ENUM_FIELD",
+        "JAVA.ORM.BATCH",
+        "JAVA.ORM.EXPLICIT_NULL",
+        "JAVA.ORM.LAMBDA_QUERY",
+        "JAVA.ORM.RAW_EXPRESSION",
+        "JAVA.QUERY.COLLECTION_GET",
+        "JAVA.QUERY.GET_OPTIONAL",
+        "TEST.CLASS_SUFFIX",
+        "TEST.DISABLED",
+    }
+)
 
 
 def _mask(text, strings=True):
@@ -65,12 +72,13 @@ def check(path, content, profile="general"):
     suffix = PurePath(path).suffix.lower()
     code = _mask(content)
     findings = []
+    breaks = [m.start() for m in re.finditer("\n", content)]
 
     def emit(rule, offset, message, level="warn"):
         findings.append(
             {
                 "id": rule,
-                "line": content.count("\n", 0, offset) + 1,
+                "line": bisect_right(breaks, offset - 1) + 1,
                 "level": level,
                 "message": message,
             }
@@ -83,6 +91,7 @@ def check(path, content, profile="general"):
     if edition.PROTECTED:
         edition.inspect(path, content, code, _mask(content, strings=False), emit)
     if suffix == ".java":
+        standards.java(str(path), content, code, _mask(content, strings=False), emit)
         matches(
             "JAVA.API.ENTITY_BINDING",
             r"@RequestBody(?:\s*\([^)]*\))?\s+(?:@Valid\s+)?[\w.]+Entity\s+\w+",
@@ -239,7 +248,7 @@ def check(path, content, profile="general"):
                             m.end() + n.start(),
                             "高层服务直接声明持久化依赖，请通过项目基础服务访问",
                         )
-        if profile == "modular":
+        if profile == "modular" or edition.PROTECTED:
             if PurePath(path).stem.endswith("Tests") and re.search(r"@Test\b", code):
                 emit(
                     "TEST.CLASS_SUFFIX",
@@ -282,11 +291,8 @@ def check(path, content, profile="general"):
             source=content,
         )
     if suffix == ".sql":
-        sql = re.sub(
-            r"--[^\n]*|/\*[\s\S]*?\*/|\'(?:\'\'|[^\'])*\'",
-            lambda m: " " * len(m.group()),
-            content,
-        )
+        sql = standards.sql_mask(content)
+        standards.sql(sql, emit)
         matches(
             "DB.DESTRUCTIVE_MIGRATION",
             r"\b(?:DROP\s+(?:TABLE|COLUMN)|TRUNCATE\s+TABLE)\b",
@@ -294,13 +300,35 @@ def check(path, content, profile="general"):
             source=sql,
             flags=re.IGNORECASE,
         )
-        matches(
-            "DB.REQUIRED_COLUMN_DEFAULT",
-            r'\bADD\s+(?![^;,\n]*\bDEFAULT\b)(?:COLUMN\s+)?[\w`"]+[^;,\n]*\bNOT\s+NULL\b[^;,\n]*(?=[;,\n]|$)',
-            "新增必填列请核对默认值和存量回填，避免旧数据或旧版本写入失败",
-            source=sql,
-            flags=re.IGNORECASE,
-        )
+        for match in re.finditer(
+            r"(?i)\bADD\s+(?:COLUMN\s+)?(?!CONSTRAINT\b|INDEX\b|KEY\b)((?:[^,;()]|\([^()]*\))*)",
+            sql,
+        ):
+            if re.search(r"\bNOT\s+NULL\b", match[1], re.IGNORECASE) and not re.search(
+                r"\bDEFAULT\b", match[1], re.IGNORECASE
+            ):
+                emit(
+                    "DB.REQUIRED_COLUMN_DEFAULT",
+                    match.start(),
+                    "新增必填列请核对默认值和存量回填，避免旧数据或旧版本写入失败",
+                )
+    if suffix == ".xml":
+        standards.mapper(content, emit)
+    if suffix in (".properties", ".yaml", ".yml"):
+        for m in re.finditer(
+            r"(?im)^[ \t]*[\w.-]*password[ \t]*[:=][ \t]*([^#\n]+)", content
+        ):
+            value = m[1].strip().strip(chr(34) + chr(39))
+            if (
+                value
+                and not value.startswith(("$" + "{", "ENC(", "{{", "*", "!", "|", ">"))
+                and value not in ("null", "~")
+            ):
+                emit(
+                    "CONFIG.PLAIN_PASSWORD",
+                    m.start(),
+                    "疑似在配置中直接填写密码，请核实凭据来源与安全存储，避免在输出中复述",
+                )
     if PurePath(path).name == "pom.xml":
         try:
             root = ET.fromstring(content)
@@ -312,6 +340,7 @@ def check(path, content, profile="general"):
                 "error",
             )
         else:
+            standards.pom(root, content, emit)
             for element in root.iter():
                 local = element.tag.rsplit("}", 1)[-1]
                 if (

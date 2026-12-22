@@ -67,6 +67,8 @@ def build_plan(root, files, risky, suites=()):
             "missing": "未找到唯一的 Maven 或 Gradle 构建入口，需核实项目实际构建根目录"
         }
     wrapper = "mvnw" if maven else "gradlew"
+    if os.name == "nt":
+        wrapper += ".cmd" if maven else ".bat"
     if (root / wrapper).is_symlink():
         return {"missing": "构建入口为符号链接，需人工核实"}
     executable = (
@@ -259,6 +261,11 @@ def execute(root, plan, timeout):
             return {"problems": ["工程包装器没有执行权限"]}
     elif not shutil.which(args[0]):
         return {"problems": ["缺少构建工具 " + args[0]]}
+    if os.name == "nt":
+        executable = (
+            str(root / args[0]) if args[0].startswith("./") else shutil.which(args[0])
+        )
+        args = [executable, *args[1:]]
     before = reports(root)
     with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen(

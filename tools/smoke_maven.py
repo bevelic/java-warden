@@ -89,6 +89,7 @@ def smoke(directory):
         "--agents",
         "codex,claude,kimi,opencode,zcode",
         "--hooks",
+        "--no-cli",
         "--profile",
         "layered",
     ]

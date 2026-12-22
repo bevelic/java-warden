@@ -10,6 +10,7 @@
 PYTHONPATH=warden python3 -m unittest discover -s tests -q
 python3 tools/package.py
 python3 tools/package_fincone.py
+python3 tools/smoke_portable.py
 ```
 
 打包结果位于 local 目录。通用运行时是唯一源码，内部版打包时从通用包提取相同模块并切换安装名称，附加已经封装的内部规则。公开开发与发布不需要访问码。不要向公开仓库提交内部版的解密文件。仅在组织授权下更新密文和引导器中的对应验码数据。

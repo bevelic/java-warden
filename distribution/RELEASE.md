@@ -1,5 +1,12 @@
 ## Java 守望者
 
+新增中文终端界面、可独立安装的 `warden` 命令、覆盖备份、客户端预检和实际钩子记录。通用版包含 90 条检测，内部版再增加 32 条。可用 `warden rules` 查询 324 项黄山版复核提示。
+
+```sh
+curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh | sh -s -- --cli-only
+warden
+```
+
 两个版本来自同一次构建。请在可信项目中任选一个版本安装。
 
 | 文件 | 用途 |

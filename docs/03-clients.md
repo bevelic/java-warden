@@ -8,7 +8,7 @@
 
 公共入口用 [Agent Skills 的 SKILL.md 格式](https://agentskills.io/specification)。加载技能、执行工具、在回复前要求继续，是三种分开的能力。某客户端能读一份 Skill，仍需验证它能否在无人提醒时做完自检。客户端变化快，适配承诺必须绑定到实测版本、运行方式与信任状态。
 
-本次调研查阅官方资料，并在当前机器通过 CLI 版本或帮助信息核对了 Codex CLI 0.179.0、Claude Code 2.1.326 和 OpenCode 2.6.6。当前 shell 没有找到 kimi 与 zcode 命令，不能据此推断是否有桌面应用。已在隔离工程写入五端入口并验证卸载。五端均未做真实模型自修复验收。下表是设计依据，不能当成实测兼容清单。
+本次调研查阅官方资料，并在当前机器通过 CLI 版本或帮助信息核对了 Codex CLI 0.179.0、Claude Code 2.1.326 和 OpenCode 2.6.7。当前 shell 没有找到 kimi 与 zcode 命令，macOS 检测到 ZCode 桌面应用。已在隔离工程写入五端入口并验证卸载。隔离工程中已观察 Codex 和 Claude Code 的启动、结束与补验回调，OpenCode 也实际发现 Skill。模型响应由本机测试服务提供，五端均未做真实模型自修复验收。下表是设计依据，不能当成实测兼容清单。
 
 **已做的发现实验。** 用隔离的临时用户目录、空 Git 工程和子模块，仅在工程根的 .agents/skills/java-warden 下写入最小测试说明。通过 [Codex App Server 的 skills/list](https://developers.openai.com/codex/app-server/) 强制重新发现。初始设置与临时工程显式信任两种条件下，根目录及子模块四次查询均返回一份 repo 范围、enabled 为 true 的 java-warden，解析错误为零。没有调用模型。这个结果仅证明本机此版本可以发现该目录，不能证明隐式触发、钩子已获信任或会完成修复。
 
@@ -20,7 +20,7 @@
 | 智谱 ZCode 自研 Agent | [根 AGENTS.md](https://zcode.z.ai/cn/docs/agents) 与 [`.zcode/skills/java-warden/`](https://zcode.z.ai/cn/docs/skill) | 不依赖子目录指令、导入展开或持续同步 CLAUDE.md。[Hooks](https://zcode.z.ai/cn/docs/hooks) 需启用并信任；后台钩子不控制当前操作 | 文档记载可连续要求继续三次，自身出错可能放行。若 ZCode 使用其他执行后端，按实际后端另测 |
 | OpenCode | [AGENTS.md](https://opencode.ai/docs/instructions/) 与 [`.opencode/skills/java-warden/`](https://opencode.ai/docs/skills/) | 通过 [插件](https://opencode.ai/docs/plugins/) 和 [权限](https://opencode.ai/docs/permissions/)接入已有能力；按主版本匹配配置，避免复用不兼容的旧配置 | [服务端插件接口](https://opencode.ai/docs/build/plugins/server/)可扩展工具。[v2.6.6 的 idle 接口](https://github.com/anomalyco/opencode/blob/v2.6.6/packages/plugin/src/README.md#L126-L145)与[调用位置](https://github.com/anomalyco/opencode/blob/v2.6.6/packages/core/src/session/runner/llm.ts#L218)支持正常空闲前注入后续消息。已流出的回复不能撤回，本版仅用主动验收 |
 
-试用版按显式选择或命令和目录探测为每端写入技能，尚未实现跨端来源去重。长期目标如下。路径均相对项目根，目录内入口为 SKILL.md。表中路径是候选选择，安装器先查实际已加载来源。多客户端共用项目时优先复用已经有效的路径，禁止仅因兼容目录存在就安装多份同名 Skill。单仓库多模块的规则定位由本地工具独立完成。
+当前版本按显式选择、命令、应用和配置探测为每端写入技能，尚未实现跨端来源去重。长期目标如下。路径均相对项目根，目录内入口为 SKILL.md。表中路径是候选选择，安装器先查实际已加载来源。多客户端共用项目时优先复用已经有效的路径，禁止仅因兼容目录存在就安装多份同名 Skill。单仓库多模块的规则定位由本地工具独立完成。
 
 ## 交给 Agent 的最短入口
 
@@ -47,21 +47,9 @@ description: 在 Java 项目的设计、实现、修复、测试和评审中应�
 
 ## 一键安装的定义
 
-日常不需要用户运行命令。发行目标是一个本地安装包或受信任的单文件启动器，一次选择项目并确认影响范围。下列命令仅为接口草案，未发布。
+`warden install -i` 提供交互式接入，`warden install --hooks` 自动检测，`warden doctor` 核对受管文件和已观察到的事件。`warden plan`、`warden verify --run` 与 `warden rules` 分别用于计划、检查和复核。详见[命令参考](usage.md)。当前只检查工作区，不接管提交或最终回复通道。
 
-| 接口草案 | 谁调用、有什么效果 |
-|---|---|
-| `java-warden install --project . --agents auto` | 首次接入。发现可用客户端，展示将修改的文件、信任要求和执行权限，再按选择应用 |
-| `java-warden doctor` | 安装器和诊断流程使用，区分已写入、已发现、可运行、结束检查已验证和降级 |
-| `java-warden plan --json` | Agent 获取任务相关约束、需验证的行为和项目已有测试入口 |
-| `java-warden verify --scope worktree --json` | Agent 在交付前调用，输出问题、位置、复验要求和本次输入摘要 |
-| `java-warden verify --scope index` | 可选 Git 钩子调用，仅对提交范围负责 |
-| `java-warden explain <id>` | 按需查看规则与本地依据 |
-| `java-warden uninstall --project .` | 撤销自己管理的内容，保留后续用户修改 |
-
-安装器优先选择无需修改共享文件的本机入口。项目指令或原生插件确需改动时，先显示差异，明确文件是否可能被 Git 收录。一次安装与宿主要求的信任步骤分开，不能绕过强制确认。只安装公共 Skill 的工具可作为轻量分发渠道，例如 [skills CLI](https://github.com/vercel-labs/skills)。它不能单独证明本机策略、钩子、证据检查和升级回退均已生效。[Codex 插件](https://developers.openai.com/codex/plugins/) 和 [Claude 插件](https://code.claude.com/docs/en/plugins)可作为特定客户端的可选封装。
-
-### 安装事务与故障恢复
+### 安装事务与故障恢复的设计目标
 
 1. 明确目标工程、客户端、版本和运行环境。只读解析，默认不执行仓库脚本。根据项目授权选择可信规则包，核对锁定版本、完整性与发行来源。默认不采集遥测。
 2. 保存受管理文件的原内容、权限和摘要。仅合并自有字段或标记区块。现有指令、Husky、pre-commit 和用户钩子不覆盖，不全局改 hooksPath，不顺手修改工程构建。

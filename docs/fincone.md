@@ -2,7 +2,7 @@
 
 [首页](../README.md) · [最新发行版](https://github.com/bevelic/java-warden/releases/latest) · [许可说明](../distribution/NOTICE.md)
 
-内部版和通用版来自同一次构建。内部版默认按分层项目处理，额外提供 21 条专项检测及按任务选取的提示。覆盖内部 API、身份和数据权限、分页排序、对象映射、持久化、日志和测试。碰到项目差异时以实际依赖和已确认的接口契约为准。
+内部版和通用版来自同一次构建。内部版默认按分层项目处理，额外提供 32 条专项检测及按任务选取的提示。覆盖内部 API、身份和数据权限、分页排序、对象映射、持久化、日志和测试。碰到项目差异时以实际依赖和已确认的接口契约为准。
 
 ## 交互式安装
 
@@ -12,7 +12,7 @@
 curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/bootstrap.py | python3 -I - install --project "$PWD" --agents auto --hooks
 ```
 
-访问码只在本地交互终端输入。在线安装会先验码，再下载、核对摘要并解密。若需审阅，可先阅读[在线引导器](../bootstrap.py)。切换版本前，请先卸载同项目中的另一版本。
+安装过通用命令后，也可在项目内运行 `warden install --fincone --hooks`。用户命令本身不包含解密规则。默认分层模式也检查持久化枚举、查询构造和测试命名。访问码只在本地交互终端输入。在线安装会先验码，再下载、核对摘要并解密。若需审阅，可先阅读[在线引导器](../bootstrap.py)。切换版本前，请先卸载同项目中的另一版本。
 
 ## 先下载，再离线安装
 
@@ -37,9 +37,9 @@ python3 .java-warden-fincone/runtime/warden.py doctor
 python3 .java-warden-fincone/runtime/warden.py plan --focus query
 ```
 
-诊断只核对安装状态。项目选择 Maven 或 Gradle 由实际构建入口决定。检测到 Wind Maven 项目时，验证命令会尝试关闭跳过测试和忽略失败设置，最终仍以新产生的报告为依据。跨模块测试会查找共享 tests 目录。仅在已授权的可信构建中运行验证。其他选项见[命令参考](usage.md)，将运行时目录改为 `.java-warden-fincone`。
+可直接使用 `warden doctor` 查看受管文件和收到的事件。项目选择 Maven 或 Gradle 由实际构建入口决定。检测到 Wind Maven 项目时，验证命令会尝试关闭跳过测试和忽略失败设置，最终仍以新产生的报告为依据。跨模块测试会查找共享 tests 目录。仅在已授权的可信构建中运行验证。其他选项见[命令参考](usage.md)，将运行时目录改为 `.java-warden-fincone`。
 
-卸载时在项目根目录执行 `python3 .java-warden-fincone/runtime/warden.py uninstall`。本机状态位于 XDG_STATE_HOME 或默认状态根下的 java-warden-fincone 子目录，不与通用版共用缓存。
+卸载时在项目根目录执行 `warden uninstall`，或运行 `python3 .java-warden-fincone/runtime/warden.py uninstall`。本机状态位于 XDG_STATE_HOME 或默认状态根下的 java-warden-fincone 子目录，不与通用版共用缓存。
 
 ## 框架适配参考
 

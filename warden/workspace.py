@@ -93,15 +93,25 @@ def target(start):
     return start
 
 
+def frontend_guard(name):
+    p = Path(name)
+    return ".husky" in p.parts or p.name.startswith((".eslintrc", "eslint.config."))
+
+
 def kind(name):
     p = Path(name)
     if p.name in BUILDS or ".mvn" in p.parts or "gradle" in p.parts:
         return "build"
-    if p.suffix.lower() in FRONT or p.name in {
-        "package.json",
-        "tsconfig.json",
-        "package-lock.json",
-    }:
+    if (
+        frontend_guard(name)
+        or p.suffix.lower() in FRONT
+        or p.name
+        in {
+            "package.json",
+            "tsconfig.json",
+            "package-lock.json",
+        }
+    ):
         return "frontend"
     if p.suffix.lower() in DOC:
         return "docs"

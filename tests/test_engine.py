@@ -160,7 +160,7 @@ class Workflow(unittest.TestCase):
         def config(*args):
             return json.loads(
                 subprocess.check_output(
-                    ["python3", str(cli), "configure", *args], cwd=self.root
+                    ["python3", str(cli), "configure", *args, "--json"], cwd=self.root
                 )
             )["policy"]
 

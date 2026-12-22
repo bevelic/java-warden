@@ -1,4 +1,4 @@
-# 07 · 试用版检测清单
+# 07 · 检测清单
 
 [使用说明](../README.md) · [检测代码](../warden/checks.py) · [自动化样本](../tests/test_checks.py)
 
@@ -39,10 +39,76 @@
 | `JAVA.TRANSACTION.PRIVATE` | 全部 | 提示 | 私有方法上的事务声明在代理模式下可能无效，请核对实际织入方式与回滚行为 |
 | `TEST.CLASS_SUFFIX` | modular | 提示 | 核对当前工程是否要求 Test 单数后缀及同包发现规则 |
 | `TEST.DISABLED` | 全部 | 提示 | 发现被停用的测试，请确认本次必需用例实际执行，不能以跳过结果作为证据 |
+| `FRONTEND.GUARD_REMOVED` | 全部 | 提示 | ESLint 或 Husky 入口删除或清空时检查等效替代 |
+
+## 黄山版逐条复核
+
+把独立标注强度的子项分别计数，合计 324 项，含 192 条强制、96 条推荐、36 条参考。[复核清单](../warden/handbook.tsv)按条目编号、强度、章节、核对动作排列。已有 63 项与局部检测相连，其他 261 项通过设计评审、上下文判断或行为证据复核。每条检测只提示一种或几种可观察的写法。下表列出新增的 56 项检查，对应[执行逻辑](../warden/standards.py)和[正反用例](../tests/test_standards.py)。
+
+| 编号 | 手册参考 | 需核对的行为 |
+|---|---|---|
+| `BUILD.DUPLICATE_DEPENDENCY` | ALI-HS-六-二-8 | 同一模块坐标不得声明相互冲突版本，核对父子 POM 的生效关系。 |
+| `BUILD.SNAPSHOT_DEPENDENCY` | ALI-HS-六-二-3 | 生产依赖避免快照版本，例外安全包按批准流程，已发布版本不可覆盖。 |
+| `CONFIG.PLAIN_PASSWORD` | ALI-HS-四-本章-10 | 配置中的凭据按组织批准机制加密或托管，避免明文进入版本历史。 |
+| `DB.FLOAT_COLUMN` | ALI-HS-五-一-6 | 数据库精确小数采用 decimal，明确精度、标度及应用转换。 |
+| `DB.FOREIGN_KEY` | ALI-HS-五-三-6 | 采用无外键约定时由应用维护关联一致性，验证删除与并发写入。 |
+| `DB.NULL_COMPARE` | ALI-HS-五-三-4 | 在 MySQL 空值判断中使用正确空值谓词，核对比较及统计的三值逻辑。 |
+| `DB.PHYSICAL_DELETE` | ALI-HS-五-一-10 | 采用逻辑删除约定时确保普通读写正确过滤，物理清理须另行授权。 |
+| `DB.PROCEDURE` | ALI-HS-五-三-7 | 按项目数据库约定避免存储过程，把需测试与迁移的逻辑放在可维护位置。 |
+| `DB.SELECT_STAR` | ALI-HS-五-四-1 | 查询投影只列所需字段，避免 SELECT * 随表变化泄露或增加传输。 |
+| `JAVA.API.NULL_LIST` | ALI-HS-一-十-2 | 列表无结果时按约定返回空容器，区分资源不存在与结果为空。 |
+| `JAVA.COLLECTION.ARRAY_CAST` | ALI-HS-一-六-9 | 集合转数组时提供正确元素类型，按项目 JDK 选用兼容的类型化 API。 |
+| `JAVA.COLLECTION.EMPTY_MUTATION` | ALI-HS-一-六-7 | 对空集合或单元素工厂结果修改前，确认是否需要复制为可变集合。 |
+| `JAVA.COLLECTION.FIXED_SIZE` | ALI-HS-一-六-11 | Arrays.asList 的结果长度固定，增删元素前转换为合适的可变集合。 |
+| `JAVA.COLLECTION.FOREACH` | ALI-HS-一-六-14 | 遍历中结构性删改使用受支持的迭代方式，并核实并发访问策略。 |
+| `JAVA.COLLECTION.SIZE` | ALI-HS-一-六-2 | 判断集合无元素时使用其空集合语义，避免把元素可空与集合为空混淆。 |
+| `JAVA.COLLECTION.SUBLIST` | ALI-HS-一-六-5 | 不要把 subList 返回视图强转为 ArrayList，需要独立列表时显式复制。 |
+| `JAVA.COLLECTION.VIEW` | ALI-HS-一-六-6 | Map 返回的键、值或条目视图不支持新增条目，新增应操作原 Map。 |
+| `JAVA.CONCURRENCY.DATE_FORMAT` | ALI-HS-一-七-5 | 发现共享 SimpleDateFormat 时检查并发安全，优先安全格式器或隔离实例。 |
+| `JAVA.CONCURRENCY.THREAD_LOCAL` | ALI-HS-一-七-6 | 自定义 ThreadLocal 用后在退出路径清理，尤其核对线程池复用。 |
+| `JAVA.CONCURRENCY.TIMER` | ALI-HS-一-七-12 | 定时任务共用 Timer 时核对单任务异常影响，可选择隔离的调度执行器。 |
+| `JAVA.CONTROL.BRACES` | ALI-HS-一-八-3 | 控制语句即使只有一行也明确加块，防止后续修改改变作用域。 |
+| `JAVA.CONTROL.SWITCH` | ALI-HS-一-八-1 | switch 各分支明确结束或有意贯穿，核对末尾 default 的兜底行为。 |
+| `JAVA.DECIMAL.CONSTRUCTOR` | ALI-HS-一-四-12 | 从小数构造 BigDecimal 时避免 double 构造误差，选用明确十进制来源。 |
+| `JAVA.EXCEPTION.NPE` | ALI-HS-二-二-1 | 可预检的参数和状态先判断，不把可避免的运行异常当校验流程。 |
+| `JAVA.FORMAT.CONTROL` | ALI-HS-一-三-3 | 为控制关键字与括号之间保留可读空格。 |
+| `JAVA.FORMAT.LINE_LENGTH` | ALI-HS-一-三-8 | 检查超过一百二十字符的行，按调用链和表达式结构换行。 |
+| `JAVA.FORMAT.TAB` | ALI-HS-一-三-5 | 确认 Java 缩进采用四个空格，编辑器不混入制表符。 |
+| `JAVA.LITERAL.FLOAT` | ALI-HS-一-二-3 | 检查浮点字面量后缀，按类型使用大写 D 或 F。 |
+| `JAVA.LITERAL.LONG` | ALI-HS-一-二-2 | 检查长整数字面量后缀，使用容易识别的大写 L。 |
+| `JAVA.LOG.BACKEND` | ALI-HS-二-三-1 | 业务代码依赖日志门面，避免绑定某个日志实现的公开调用。 |
+| `JAVA.LOG.JSON` | ALI-HS-二-三-10 | 避免直接把对象整体 JSON 化写日志，选择字段并核对序列化副作用。 |
+| `JAVA.MAPPING.BEAN_UTILS` | ALI-HS-一-十一-2 | 属性复制先核对类型转换与错误处理，避免直接使用未经验证的 Apache BeanUtils。 |
+| `JAVA.MODEL.BOOLEAN_IS` | ALI-HS-一-一-9 | 检查 POJO 布尔字段，避免 is 前缀造成属性名与序列化名不一致。 |
+| `JAVA.MODEL.DEFAULT` | ALI-HS-一-四-14 | 检查 POJO 属性初始化，避免默认值在部分更新时误写未传字段。 |
+| `JAVA.MODEL.ENUM_MUTABLE` | ALI-HS-一-十一-6 | 枚举实例的状态字段保持封装和不可变，防止全局共享值被改写。 |
+| `JAVA.MODEL.PRIMITIVE` | ALI-HS-一-四-13.1 | 定义 POJO 属性时考虑空值表达，按该模型约定选择包装类型。 |
+| `JAVA.MONEY.EQUALS` | ALI-HS-一-四-10 | 比较 BigDecimal 数值时核对 scale 语义，数值相等使用 compareTo。 |
+| `JAVA.NAME.ABSTRACT` | ALI-HS-一-一-7 | 核对抽象类、异常与测试的名称角色，存量测试同时确认发现配置。 |
+| `JAVA.NAME.ARRAY` | ALI-HS-一-一-8 | 声明数组时把方括号放在类型旁，避免贴在变量名后。 |
+| `JAVA.NAME.CONSTANT` | ALI-HS-一-一-6 | 检查常量是否以大写单词和下划线表达完整含义。 |
+| `JAVA.NAME.EDGE` | ALI-HS-一-一-1 | 检查新增标识符首尾，去掉无框架依据的下划线或美元符号。 |
+| `JAVA.NAME.METHOD` | ALI-HS-一-一-5 | 核对方法、参数和变量的驼峰命名，首字母保持小写。 |
+| `JAVA.NAME.PACKAGE` | ALI-HS-一-一-10 | 新包名保持小写单数，核实每段语义并兼容既有公共包路径。 |
+| `JAVA.NAME.TYPE` | ALI-HS-一-一-4 | 新类采用首字母大写的驼峰名称，保留 DTO、VO 等项目约定缩写。 |
+| `JAVA.NUMBER.FLOAT_EQUALITY` | ALI-HS-一-四-9 | 浮点等值比较按业务容差处理，避免直接依赖二进制精确相等。 |
+| `JAVA.NUMBER.IDENTITY` | ALI-HS-一-四-7 | 比较整型包装值时使用值语义，排除对象引用相等造成的边界错误。 |
+| `JAVA.SECURITY.REDIRECT` | ALI-HS-四-本章-7 | 外部跳转目标按批准范围过滤，覆盖编码和地址解析绕过输入。 |
+| `JAVA.SECURITY.SQL_CONCAT` | ALI-HS-四-本章-3 | SQL 值使用参数绑定，字段与排序等结构部分从服务端允许集合映射。 |
+| `JAVA.TIME.MILLIS` | ALI-HS-一-五-3 | 只需当前纪元毫秒时直接取系统时间，避免创建临时 Date。 |
+| `JAVA.TIME.SQL` | ALI-HS-一-五-4 | 业务代码避免引入 java.sql 日期类型，数据库边界需要时隔离转换。 |
+| `JAVA.TIME.WEEK_YEAR` | ALI-HS-一-五-1 | 检查日期格式中的年字段，跨年日期采用符合意图的小写 y。 |
+| `MYBATIS.RESULT_CLASS` | ALI-HS-五-四-3 | 采用该映射规范的表核对 resultMap，勿只靠名称巧合映射结果。 |
+| `MYBATIS.TEXT_BINDING` | ALI-HS-五-四-4 | Mapper 值参数使用绑定语法，结构替换不得直接拼入不可信输入。 |
+| `TEST.EMPTY_BODY` | ALI-HS-三-本章-6 | 核心增量行为对应有效断言，并核对目标测试实际运行与通过。 |
+| `TEST.INTERACTIVE` | ALI-HS-三-本章-2 | 断言应能自动判定通过或失败，测试运行过程中不要求交互输入。 |
+| `TEST.MAIN_SOURCE` | ALI-HS-三-本章-7 | 测试放在标准测试源码目录，跨模块测试也使用所属模块的 src/test/java。 |
+
+这些提示默认不阻断。文件内类型推断只识别常见声明，无法可靠推断泛型、跨文件方法、反射和依赖注入。SQL、Mapper、配置文件和 POM 只检查常见语法。表字段、逻辑删除、分层约定必须核对项目适用条件。`warden rules` 可按检测编号查询对应复核项。
 
 ## 怎样使用结果
 
-只有三条默认阻断。直接凭据指一组已知名称以直接参数形式出现在常见 logger 调用，嵌套对象、拼接、异常、链式日志需要再核对。POM 检查仅覆盖 XML 语法。断点检查覆盖 JS、JSX、TS、TSX 的显式语句。敏感参数静态命中不足以证明最终泄露，持久化规则也不会自动改方法或数据。
+只有三条默认阻断。直接凭据指一组已知名称以直接参数形式出现在常见 logger 调用，嵌套对象、拼接、异常、链式日志需要再核对。POM 语法错误会阻断，重复依赖及快照版本仅提示，解析实际生效的版本仍需构建证据。断点检查覆盖 JS、JSX、TS、TSX 的显式语句。敏感参数静态命中不足以证明最终泄露，持久化规则也不会自动改方法或数据。
 
 每个项目可用 `--block` 把当前策略下已验证的提示提升为错误。先准备能拦住的错误样本和应该放行的合法样本，再在真实模块试跑。勿将全部提示一次性升级。Agent 结合业务语义优先修复本次产生的问题，无法确认时说明影响。
 
