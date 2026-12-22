@@ -1,0 +1,8 @@
+a4dbfc51c90005ad6ac9967672a7efb43aa6928287a57238b28e60e0a75c5c6f com.tngtech.archunit:archunit:1.5.1
+e91ff6d720609e7a194ffe758c3ed5c84e798617ae07b0a0f6a4fe229741b4bb org.slf4j:slf4j-api:2.0.19
+1d20cbfc8f97a719112a72c6d4c2323259d179a7478d1f694b54409d412bb731 org.slf4j:slf4j-simple:2.0.19
+6ab127bdd8f78b1c7c93576315cc6fbeb974c2e7d6a8bf731dee1a64c4924397 com.mybatis-flex:mybatis-flex-core:1.11.8
+c03b8d19faab0b247779562102ee8570cf78d3d0a3f33a0226ff29e3064a2fee com.mybatis-flex:mybatis-flex-annotation:1.11.8
+93eea616ae355751bd5fbabb57f0732713fbe79f3196f33c51a0aeeb4255862a org.mybatis:mybatis:3.5.19
+29b70e427cc1c40cdc376283adbb0cc62853073797bb5fe5761f81fe73d57ce0 com.h2database:h2:2.4.240
+e62b96ac475dbcde8599ea905d088f65d90778f86e259b856a49fa5c4ea256ec org.junit.platform:junit-platform-console-standalone:6.1.3

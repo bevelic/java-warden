@@ -1,0 +1,32 @@
+name: Release
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Test and build the public distribution
+        run: |
+          PYTHONPATH=warden python3 -m unittest discover -s tests -q
+          python3 tools/package.py java-warden.pyz
+          python3 tools/package.py repeat.pyz
+          cmp java-warden.pyz repeat.pyz
+          python3 java-warden.pyz --help
+          sha256sum java-warden.pyz > SHA256SUMS
+      - name: Publish the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v0.1.${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" java-warden.pyz SHA256SUMS \
+            --target "$GITHUB_SHA" --title "Java 守望者 $tag" \
+            --notes '在项目根目录执行 `python3 java-warden.pyz install --project . --agents auto --hooks`。请先信任项目并查阅仓库说明。'

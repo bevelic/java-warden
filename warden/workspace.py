@@ -1,0 +1,215 @@
+"""Read a worktree without changing the index, branches or the user's files."""
+
+import hashlib
+import json
+import os
+import subprocess
+from pathlib import Path
+
+SKIP = {
+    ".git",
+    ".gradle",
+    ".idea",
+    "__pycache__",
+    "node_modules",
+    ".venv",
+    "target",
+    "build",
+    "out",
+    "dist",
+    ".next",
+    ".cache",
+}
+CODE = {
+    ".java",
+    ".kt",
+    ".groovy",
+    ".sql",
+    ".xml",
+    ".gradle",
+    ".kts",
+    ".yaml",
+    ".yml",
+    ".properties",
+    ".json",
+    ".js",
+    ".jsx",
+    ".ts",
+    ".tsx",
+    ".vue",
+    ".css",
+    ".scss",
+    ".jsp",
+}
+DOC = {".md", ".mdx", ".rst", ".adoc"}
+FRONT = {".ts", ".tsx", ".js", ".jsx", ".vue", ".css", ".scss"}
+BUILDS = {
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "gradle.properties",
+    "mvnw",
+    "gradlew",
+}
+MAX_SOURCE = 2 * 1024 * 1024
+
+
+def digest(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def identity(data):
+    return digest(json.dumps(data, sort_keys=True, ensure_ascii=True).encode())
+
+
+def git(root, *args, optional=False):
+    result = subprocess.run(
+        [
+            "git",
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-C",
+            str(root),
+            *args,
+        ],
+        capture_output=True,
+        check=False,
+        timeout=20,
+    )
+    if result.returncode:
+        if optional:
+            return None
+        raise ValueError("无法可靠读取 Git 差异，检查仓库权限、索引和合并状态")
+    return result.stdout
+
+
+def target(start):
+    start = Path(start).resolve(strict=True)
+    if not start.is_dir():
+        raise ValueError("目标必须是项目目录")
+    return start
+
+
+def kind(name):
+    p = Path(name)
+    if p.name in BUILDS or ".mvn" in p.parts or "gradle" in p.parts:
+        return "build"
+    if p.suffix.lower() in FRONT or p.name in {
+        "package.json",
+        "tsconfig.json",
+        "package-lock.json",
+    }:
+        return "frontend"
+    if p.suffix.lower() in DOC:
+        return "docs"
+    if p.suffix.lower() == ".sql":
+        return "database"
+    if p.suffix in {".java", ".kt", ".groovy"}:
+        return (
+            "test"
+            if "test" in p.parts or p.stem.endswith(("Test", "Tests", "IT", "Spec"))
+            else "java"
+        )
+    if p.suffix.lower() in CODE or "resources" in p.parts:
+        return "config"
+    return "other"
+
+
+def read_text(root, name):
+    p = root / name
+    if not p.exists() and not p.is_symlink():
+        return ""
+    if p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(root):
+        raise ValueError("未跟随链接或特殊文件")
+    if p.stat().st_size > MAX_SOURCE:
+        raise ValueError("文件超出静态检查大小限制")
+    return p.read_text(encoding="utf-8")
+
+
+def _ignore(name, tracked):
+    p = Path(name)
+    if name.startswith((".java-warden/runtime/", ".java-warden/.")):
+        return True
+    return not tracked and (
+        any(part in SKIP for part in p.parts) or p.name == ".DS_Store"
+    )
+
+
+def scope(root):
+    """The baseline is HEAD, not the staged index. Include untracked inputs."""
+    paths, base, errors = {}, None, []
+    if (root / ".git").exists():
+        ref = git(root, "rev-parse", "--verify", "HEAD", optional=True)
+        if ref:
+            base = ref.decode().strip()
+        elif git(root, "rev-list", "--all", "--max-count=1").strip():
+            raise ValueError("HEAD 不可解析，请确认本地基准")
+        if git(root, "ls-files", "-u", "-z"):
+            errors.append("存在未解决的合并冲突")
+        args = (
+            [
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "--name-only",
+                "-z",
+                base,
+                "--",
+            ]
+            if base
+            else ["ls-files", "-z"]
+        )
+        for tracked, argv in [
+            (True, args),
+            (False, ["ls-files", "--others", "--exclude-standard", "-z"]),
+        ]:
+            for raw in git(root, *argv).split(b"\0"):
+                if raw:
+                    name = os.fsdecode(raw)
+                    if not _ignore(name, tracked):
+                        paths[name] = tracked
+    else:
+        for parent, folders, names in os.walk(root, onerror=lambda e: _raise(e)):
+            folders[:] = [n for n in folders if n not in SKIP and n != ".java-warden"]
+            for n in names:
+                name = (Path(parent) / n).relative_to(root).as_posix()
+                if not _ignore(name, False):
+                    paths[name] = False
+    fingerprints = {}
+    for name in sorted(paths):
+        p = root / name
+        if (
+            p.is_symlink()
+            or not p.resolve().is_relative_to(root)
+            or (p.exists() and not p.is_file())
+        ):
+            errors.append(name + " 含链接、子模块或特殊文件，需单独确认")
+            fingerprints[name] = "unsupported"
+        elif not p.exists():
+            fingerprints[name] = "removed"
+        else:
+            stat = p.stat()
+            if stat.st_size > MAX_SOURCE:
+                fingerprints[name] = [stat.st_size, stat.st_mtime_ns]
+                errors.append(name + " 超出检查上限")
+            else:
+                fingerprints[name] = [digest(p.read_bytes()), stat.st_mode]
+    return base, fingerprints, errors
+
+
+def _raise(error):
+    raise error
+
+
+def previous(root, base, name):
+    if not base:
+        return ""
+    content = git(root, "show", base + ":" + name, optional=True)
+    if content is None or len(content) > MAX_SOURCE:
+        return ""
+    return content.decode("utf-8", "replace")
