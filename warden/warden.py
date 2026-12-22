@@ -1,4 +1,4 @@
-"""Java Warden: project-only agent guidance and local evidence."""
+"""Java Warden: Java agent guidance and local evidence."""
 
 import argparse
 import json
@@ -12,6 +12,7 @@ sys.dont_write_bytecode = True
 
 import adapters
 import checks
+import clients
 import command
 import edition
 import engine
@@ -22,7 +23,7 @@ import workspace as ws
 HERE = Path(__file__).resolve().parent
 
 
-def hook(root, event, client, payload):
+def hook(root, event, client, payload, user=False):
     if root in (Path.home().resolve(), Path(root.anchor)):
         return {}
     output = _handle(root, event, client, payload)
@@ -37,7 +38,7 @@ def hook(root, event, client, payload):
         and Path(payload["cwd"]).resolve().is_relative_to(root)
     ):
         path = "observed-" + client + ".json"
-        key = adapters.evidence_id(root)
+        key = adapters.evidence_id(root, user)
         sid = ws.identity([client, payload["session_id"]])
         record = engine.load(root, path)
         if record.get("fingerprint") != key:
@@ -52,6 +53,8 @@ def hook(root, event, client, payload):
                 if output.get("decision") == "block":
                     record["blocked"] = True
         engine.save(root, path, record)
+        if user and record.get("paired") and event == "stop":
+            engine.save(Path.home().resolve(), path, record)
     return output
 
 
@@ -62,8 +65,11 @@ def _handle(root, event, client, payload):
     sid = ws.identity([client, payload["session_id"]])
     filename = "session-" + sid + ".json"
     key, _, files, _, _ = engine.snapshot(root)
+    # Ignore documentation churn and environment-only changes in a pre-dirtied worktree.
+    relevant = {f: v for f, v in files.items() if ws.kind(f) not in ("docs", "other")}
+    delta = ws.identity(relevant)
     if event == "start":
-        engine.save(root, filename, {"initial": key})
+        engine.save(root, filename, {"initial": delta})
         return {
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
@@ -74,8 +80,8 @@ def _handle(root, event, client, payload):
     if (
         not session
         or not files
-        or session.get("initial") == key
-        or session.get("requested") == key
+        or session.get("initial") == delta
+        or session.get("requested") == delta
     ):
         return {}
     if payload.get("stop_hook_active") or payload.get("background_tasks"):
@@ -85,9 +91,9 @@ def _handle(root, event, client, payload):
     last = engine.load(root, "last.json")
     valid = engine.recent(last, key)
     if valid and last.get("decision") in ("checked", "incomplete"):
-        engine.save(root, filename, {"initial": key})
+        engine.save(root, filename, {"initial": delta})
         return {}
-    session["requested"] = key
+    session["requested"] = delta
     engine.save(root, filename, session)
     return {
         "decision": "block",
@@ -139,6 +145,7 @@ def parser():
         "verify",
         "hook",
         "configure",
+        "clients",
     ):
         p = commands.add_parser(
             name,
@@ -151,10 +158,18 @@ def parser():
                 "rules": "按关键字、章节或检测编号查阅黄山版复核提示与适用规则",
                 "hook": "客户端事件入口",
                 "configure": "管理项目约束",
+                "clients": "识别桌面应用、命令行和编辑器",
             }[name],
         )
         p.add_argument("--project", type=Path, help="项目目录，默认向上查找")
         p.add_argument("--json", action="store_true", help="输出机器可读的 JSON")
+        if name in ("install", "uninstall", "doctor", "hook"):
+            p.add_argument(
+                "--global",
+                dest="user",
+                action="store_true",
+                help="管理当前用户的跨项目接入",
+            )
         if name in ("install", "uninstall"):
             p.add_argument(
                 "--cli-only", action="store_true", help="只管理用户的 warden 命令"
@@ -169,7 +184,7 @@ def parser():
                 "--hooks",
                 action=argparse.BooleanOptionalAction,
                 default=None,
-                help="启用或移除 Codex / Claude Code 钩子",
+                help="启用或移除受支持客户端的钩子",
             )
             p.add_argument(
                 "-i",
@@ -177,7 +192,11 @@ def parser():
                 action="store_true",
                 help="在终端选择客户端，预览后确认安装",
             )
-            p.add_argument("--fincone", action="store_true", help="在线验码安装内部版")
+            editions = p.add_mutually_exclusive_group()
+            editions.add_argument(
+                "--fincone", action="store_true", help="验码切换到内部版"
+            )
+            editions.add_argument("--public", action="store_true", help="切换到通用版")
             p.add_argument(
                 "--overwrite", action="store_true", help="备份并覆盖改动过的受管文件"
             )
@@ -226,8 +245,135 @@ def parser():
             p.add_argument("--refresh", action="store_true", help="不复用已有结果")
         if name == "hook":
             p.add_argument("--event", required=True, choices=("start", "stop"))
-            p.add_argument("--client", required=True, choices=("codex", "claude"))
+            p.add_argument("--client", required=True, choices=tuple(clients.HOOKS))
     return cli
+
+
+def _global_hook(args, home, payload):
+    if not isinstance(payload, dict) or not isinstance(payload.get("cwd"), str):
+        return {}
+    folder = Path(payload["cwd"])
+    if not folder.is_absolute() or not folder.is_dir():
+        return {}
+    root = command.locate(folder.resolve(), java_only=True)
+    if not root:
+        return {}
+    enabled = adapters._load(home, True) or {}
+    if args.client not in enabled.get("hook_clients", []):
+        return {}
+    local = adapters._load(root) or {}
+    if args.client in local.get("agents", []):
+        return {}
+    return hook(root, args.event, args.client, payload, True)
+
+
+def _policy(root, args):
+    selected = {
+        "profile": edition.PROFILE,
+        "block": [],
+        "require": [],
+        **engine.load(root, "policy.json"),
+    }
+    if args.profile:
+        selected["profile"] = args.profile
+    for field, clear in (
+        ("block", args.clear_blocks),
+        ("require", args.clear_requirements),
+    ):
+        selected[field] = sorted(
+            set(getattr(args, field)) | (set() if clear else set(selected[field]))
+        )
+    invalid = set(selected["block"]) - checks.RULES
+    if invalid:
+        raise ValueError("未知规则 " + ", ".join(sorted(invalid)))
+    if any(
+        not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", c) for c in selected["require"]
+    ):
+        raise ValueError("只接受简单测试类名")
+    return selected
+
+
+def _install(root, args, packaged):
+    if args.interactive and args.json:
+        raise ValueError("交互安装不能与 --json 同时使用")
+    if args.user and (not packaged or args.no_cli):
+        raise ValueError(
+            "请用发行包或 warden install --global 安装，不能与 --no-cli 同时使用"
+        )
+    if args.interactive:
+        previous = adapters._load(root, args.user) or adapters._load(
+            root, args.user, adapters.OTHER
+        )
+        candidates = adapters.discover(root, args.agents, previous)
+        choice = terminal.choose(
+            {n: v for n, v in candidates.items() if clients.supported(args.user, n)}
+        )
+        if not choice:
+            return None
+        args.agents = choice
+        if args.hooks is None and set(choice.split(",")) & set(clients.HOOKS):
+            args.hooks = terminal.ask("启用自动钩子？[Y/n]").lower() in ("", "y", "yes")
+    if not args.json:
+        terminal.header(
+            ("预览 · " if args.dry_run else "")
+            + ("用户全局接入" if args.user else "项目接入"),
+            None if args.user else root,
+        )
+    cli = launcher = None
+    if packaged and not args.no_cli:
+        cli = command.global_command(dry=True)
+        if cli.get("problem"):
+            raise ValueError(cli["problem"])
+        launcher = command.launcher_data()
+
+    def apply(dry, preview, overwrite):
+        return adapters.install(
+            root,
+            args.agents,
+            args.hooks,
+            dry,
+            overwrite=overwrite,
+            preview=preview,
+            user=args.user,
+            launcher=launcher,
+        )
+
+    result = apply(
+        args.dry_run or args.interactive,
+        None if args.json else terminal.preflight,
+        args.overwrite or args.interactive,
+    )
+    if result["status"] == "unavailable":
+        return result
+    if result.get("replaced") and not args.json:
+        terminal.line(
+            "info",
+            "将替换原有版本 · " + "、".join(result["migrated"])
+            if result["status"] == "planned"
+            else "原有版本已替换 · " + "、".join(result["migrated"]),
+        )
+    if args.interactive and not args.dry_run:
+        for rel in result.get("drift", []):
+            terminal.line("warn", "将备份并覆盖受管文件 · " + rel)
+        if launcher:
+            terminal.line("info", "将同步用户命令 ~/.local/bin/warden")
+        if terminal.ask(
+            f"确认写入 {len(result['changed'])} 个文件？[y/N]"
+        ).lower() not in ("y", "yes"):
+            return None
+        result = apply(False, None, bool(result["drift"]) or args.overwrite)
+    if cli:
+        if not args.dry_run:
+            cli.update(
+                preview=False,
+                action="已就绪" if cli["action"] == "已就绪" else "已安装",
+                not_in_path=Path(command.shutil.which("warden") or ".")
+                != command.target(),
+            )
+        result["cli"] = cli
+    if result["status"] == "installed":
+        result["hook_events"] = adapters.doctor(root, args.user)["hook_events"]
+    return result
 
 
 def main():
@@ -238,23 +384,121 @@ def main():
     installed = HERE.name == "runtime" and HERE.parent.name == ".java-warden"
     home = Path.home().resolve()
     packaged = hasattr(sys, "_warden_archive")
-    if packaged and args.action == "install" and args.fincone and not edition.PROTECTED:
-        return command.install_internal()
-    if args.action == "install" and args.fincone and not edition.PROTECTED:
-        raise ValueError("请使用 warden install --fincone 或内部版安装包")
+    user = getattr(args, "user", False)
+    if user and (args.project or getattr(args, "cli_only", False)):
+        raise ValueError("--global 不能与 --project 或 --cli-only 同时使用")
+    if args.action == "clients":
+        detected = adapters.discover(
+            ws.target(args.project or Path.cwd()), "auto", None
+        )
+        result = {
+            n: {
+                "detected": why != "未检测到",
+                "source": why,
+                "global": clients.capabilities(n, True),
+                "project": clients.capabilities(n, False),
+            }
+            for n, why in detected.items()
+        }
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            terminal.inventory(result)
+        return 0
+    if (
+        args.action == "install"
+        and not user
+        and not args.project
+        and not args.cli_only
+        and (args.public or args.fincone or edition.PROTECTED)
+        and any(
+            adapters.manifest_path(home, True, p).exists()
+            for p in (adapters.PRODUCT, adapters.OTHER)
+        )
+    ):
+        # With no explicit project, an edition switch retains the existing user scope.
+        user = args.user = True
+    if args.action == "install":
+        if args.public and edition.PROTECTED:
+            raise ValueError("请使用 warden install --public 或通用版安装包")
+        if args.fincone and args.cli_only:
+            raise ValueError("内部版需要接入客户端，请使用 --global 或 --project")
+        if not edition.PROTECTED:
+            if args.fincone and not packaged:
+                raise ValueError("请使用 warden install --fincone 或内部版安装包")
+            if args.fincone or (
+                packaged
+                and Path(sys._warden_archive) == command.target()
+                and not args.public
+                and not args.cli_only
+                and next(adapters._registered(adapters.OTHER), None)
+            ):
+                return command.install_internal()
+        if edition.PROTECTED and not packaged:
+            raise ValueError("重新安装须使用访问码保护的发行包")
     cwd = Path.cwd().resolve()
-    found = None
-    implicit = not args.project and not installed
-    root = ws.target(args.project or (HERE.parent.parent if installed else cwd))
-    if implicit and args.action not in ("hook",):
-        found = command.locate(root)
-        if found:
-            root = found
-    if args.action == "rules":
-        if packaged and (found or args.project) and not edition.PROTECTED:
+    implicit = not user and not args.project and not installed
+    root = (
+        home
+        if user
+        else ws.target(args.project or (HERE.parent.parent if installed else cwd))
+    )
+    found = command.locate(root) if implicit and args.action != "hook" else None
+    root = found or root
+    if args.action in ("install", "uninstall"):
+        remove = args.action == "uninstall"
+        only = args.cli_only or (
+            not user and not remove and root == home and packaged and not args.no_cli
+        )
+        if only:
+            if getattr(args, "no_cli", False) or (edition.PROTECTED and not remove):
+                raise ValueError(
+                    "只安装命令请使用通用包 --cli-only，接入用户客户端请使用 --global"
+                )
+            if remove and any(
+                adapters.manifest_path(home, True, p).exists()
+                for p in (adapters.PRODUCT, adapters.OTHER)
+            ):
+                raise ValueError("全局钩子依赖命令，请先执行 warden uninstall --global")
+            if not args.json:
+                terminal.header("用户命令")
+                if root == home and not args.cli_only:
+                    terminal.line("warn", "当前位置是主目录，已跳过项目接入。")
+            cli = command.global_command(getattr(args, "dry_run", False), remove)
+            data = {"status": "cli-only", "cli": cli}
+            if args.json:
+                print(json.dumps(data, ensure_ascii=False))
+            else:
+                terminal.result(data, root, args.action)
+            return 2 if cli.get("problem") else 0
+    if packaged and not edition.PROTECTED and args.action != "install":
+        # Global hooks never load an executable from the project.
+        if (
+            not user
+            and args.action != "hook"
+            and root != home
+            and (found or args.project)
+        ):
             delegated = command.internal_project(root, sys.argv[1:])
             if delegated is not None:
                 return delegated
+        if user or (
+            args.action not in ("hook", "uninstall")
+            and adapters.manifest_path(home, True, adapters.OTHER).exists()
+        ):
+            delegated = command.internal_project(home, sys.argv[1:], True)
+            if delegated is not None:
+                return delegated
+    if args.action == "hook":
+        payload = json.loads(sys.stdin.read(1024 * 1024))
+        payload = clients.normalize(args.client, args.event, payload)
+        output = (
+            _global_hook(args, home, payload)
+            if user
+            else hook(root, args.event, args.client, payload)
+        )
+        return clients.respond(args.client, output)
+    if args.action == "rules":
         rows = standards.reviews(args.query, args.strength)
         extra = sorted(
             r
@@ -277,98 +521,15 @@ def main():
         else:
             terminal.rules(rows, extra, args.all, args.query)
         return 0
-    if (
-        args.action == "doctor"
-        and packaged
-        and not found
-        and (root == home or (implicit and not found))
-        and not adapters._load(root)
-    ):
-        detected = adapters.discover(root, "auto", None)
-        if args.json:
-            print(
-                json.dumps(
-                    {
-                        "status": "cli-only",
-                        "detected": detected,
-                        "runtime_verified": False,
-                    },
-                    ensure_ascii=False,
-                )
+    if not user and args.action not in ("doctor", "uninstall"):
+        if root in (home, Path(root.anchor)):
+            raise ValueError(
+                "请进入实际项目或使用 --project 指定项目，不会扫描主目录或根目录。"
             )
-        else:
-            terminal.header("本机诊断")
-            terminal.line("ok", "命令可用 · " + str(sys._warden_archive))
-            terminal.preflight(
-                {"cli_only": True, "detected": detected, "agents": [], "upgrade": False}
+        if implicit and not found and (packaged or edition.PROTECTED):
+            raise ValueError(
+                "没有识别到项目，请进入 Java 项目或使用 --project 明确指定目录"
             )
-            terminal.line(
-                "info", "此目录未接入。请在 Java 项目内运行 warden install --hooks。"
-            )
-        return 0
-    if args.action == "install" and args.interactive and args.json:
-        raise ValueError("交互安装不能与 --json 同时使用")
-    if args.action in ("install", "uninstall"):
-        remove = args.action == "uninstall"
-        only = args.cli_only or (
-            not remove and root == home and packaged and not args.no_cli
-        )
-        if only:
-            if getattr(args, "no_cli", False):
-                raise ValueError("--cli-only 与 --no-cli 不能同时使用")
-            dry = getattr(args, "dry_run", False)
-            if not args.json:
-                terminal.header("用户命令")
-                if root == home and not args.cli_only:
-                    terminal.line("warn", "当前位置是主目录，已跳过项目接入。")
-                if not remove:
-                    terminal.preflight(
-                        {
-                            "detected": adapters.discover(root, args.agents, None),
-                            "agents": [],
-                            "hooks": False,
-                            "upgrade": False,
-                            "cli_only": True,
-                        }
-                    )
-            cli = command.global_command(dry, remove)
-            data = {"status": "cli-only", "cli": cli}
-            if args.json:
-                print(json.dumps(data, ensure_ascii=False))
-            else:
-                terminal.result(data, root, args.action)
-            return 2 if cli.get("problem") else 0
-    if args.action == "install" and root == Path(root.anchor):
-        raise ValueError("不能把文件系统根目录当作项目，请用 --project 指定 Java 工程")
-    if root in (home, Path(root.anchor)) and args.action not in (
-        "uninstall",
-        "doctor",
-        "hook",
-    ):
-        raise ValueError(
-            "请先进入 Java 项目，或用 --project 指定项目目录。不会扫描主目录或文件系统根目录。"
-        )
-    if (
-        implicit
-        and packaged
-        and not found
-        and args.action not in ("doctor", "uninstall", "hook")
-    ):
-        raise ValueError(
-            "没有识别到项目，请进入 Git、Maven 或 Gradle 项目，或用 --project 明确指定目录"
-        )
-    if packaged and not edition.PROTECTED and args.action not in ("install", "hook"):
-        delegated = command.internal_project(root, sys.argv[1:])
-        if delegated is not None:
-            return delegated
-    if edition.PROTECTED and installed and args.action == "install":
-        raise ValueError("重新安装须使用访问码保护的发行包")
-    if args.action == "hook":
-        payload = json.loads(sys.stdin.read(1024 * 1024))
-        print(
-            json.dumps(hook(root, args.event, args.client, payload), ensure_ascii=False)
-        )
-        return 0
     code = 0
     if args.action in ("plan", "verify"):
         if args.action == "plan":
@@ -382,107 +543,74 @@ def main():
                 raise ValueError("超时应在 1–3600 秒之间")
             result, code = engine.verify(root, args.run, args.timeout, args.refresh)
     elif args.action in ("install", "configure"):
-        selected = {
-            "profile": edition.PROFILE,
-            "block": [],
-            "require": [],
-            **engine.load(root, "policy.json"),
-        }
-        if args.profile:
-            selected["profile"] = args.profile
-        for field, clear in (
-            ("block", args.clear_blocks),
-            ("require", args.clear_requirements),
-        ):
-            selected[field] = sorted(
-                set(getattr(args, field)) | (set() if clear else set(selected[field]))
-            )
-        invalid = set(selected["block"]) - checks.RULES
-        if invalid:
-            raise ValueError("未知规则 " + ", ".join(sorted(invalid)))
-        if any(
-            not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", c)
-            for c in selected["require"]
-        ):
-            raise ValueError("只接受简单测试类名")
-        result = {"status": "configured"}
-        if args.action == "install":
-            if args.interactive:
-                choice = terminal.choose(
-                    adapters.discover(root, args.agents, adapters._load(root))
-                )
-                if not choice:
-                    terminal.line("info", "已取消，未写入文件")
-                    return 0
-                args.agents = choice
-                if args.hooks is None and set(choice.split(",")) & set(terminal.HOOKS):
-                    args.hooks = terminal.ask("启用项目钩子？[Y/n]").lower() in (
-                        "",
-                        "y",
-                        "yes",
-                    )
-            if not args.json:
-                terminal.header("预览安装" if args.dry_run else "项目接入", root)
-            result = adapters.install(
-                root,
-                args.agents,
-                args.hooks,
-                args.dry_run or args.interactive,
-                overwrite=args.overwrite or args.interactive,
-                preview=None if args.json else terminal.preflight,
-            )
-            if args.interactive and not args.dry_run:
-                for rel in result.get("drift", []):
-                    terminal.line("warn", "将备份并覆盖受管文件 · " + rel)
-                if packaged and not args.no_cli:
-                    terminal.line("info", "将同步用户命令 ~/.local/bin/warden")
-                if terminal.ask(
-                    f"确认写入 {len(result['changed'])} 个项目文件？[y/N]"
-                ).lower() not in ("y", "yes"):
-                    terminal.line("info", "已取消，未写入文件")
-                    return 0
-                result = adapters.install(
-                    root,
-                    args.agents,
-                    args.hooks,
-                    overwrite=bool(result.get("drift")) or args.overwrite,
-                )
-            if packaged and not args.no_cli and result["status"] != "unavailable":
-                try:
-                    result["cli"] = command.global_command(args.dry_run)
-                except OSError as exc:
-                    result["cli"] = {
-                        "problem": "项目已接入，但用户命令无法写入 · " + str(exc)
-                    }
-                if result["cli"].get("problem"):
-                    code = 2
-            if result["status"] == "installed":
-                result["hook_events"] = adapters.doctor(root)["hook_events"]
-            if result["status"] == "unavailable":
-                code = 2
-        if (
+        custom = (
             args.action == "configure"
             or args.profile
             or args.block
             or args.require
             or args.clear_blocks
             or args.clear_requirements
-        ):
+        )
+        if user and custom:
+            raise ValueError("请在具体工程中用 warden configure 设置项目策略")
+        selected = _policy(root, args) if custom else None
+        result = (
+            _install(root, args, packaged)
+            if args.action == "install"
+            else {"status": "configured"}
+        )
+        if result is None:
+            terminal.line("info", "已取消，未写入文件")
+            return 0
+        if result["status"] == "unavailable":
+            code = 2
+        if selected:
             result["policy"] = selected
             if result["status"] in ("installed", "configured"):
                 engine.save(root, "policy.json", selected)
     elif args.action == "doctor":
-        result = adapters.doctor(root)
-        result["policy"] = engine.load(root, "policy.json") or {
-            "profile": edition.PROFILE
-        }
+        project = command.locate(cwd if user else root, java_only=True)
+        if user or (
+            not adapters._load(root) and adapters.manifest_path(home, True).exists()
+        ):
+            result = adapters.doctor(home, True, project)
+            result.update(
+                scope="global", active_project=str(project) if project else None
+            )
+        elif implicit and not found and packaged:
+            detected = adapters.discover(root, "auto", None)
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "status": "cli-only",
+                            "detected": detected,
+                            "runtime_verified": False,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                terminal.header("本机诊断")
+                terminal.line("ok", "命令可用 · " + str(sys._warden_archive))
+                terminal.line(
+                    "info",
+                    "运行 warden clients 查看可接入的应用，warden install --global 启用跨项目接入。",
+                )
+            return 0
+        else:
+            result = adapters.doctor(root)
         if result["status"] != "installed":
             code = 2
+        if result.get("scope") != "global" or project:
+            result["policy"] = engine.load(project or root, "policy.json") or {
+                "profile": edition.PROFILE
+            }
     else:
-        result = adapters.uninstall(root)
+        result = adapters.uninstall(root, user)
         if result["status"] == "partial":
             code = 2
-        elif result["status"] == "uninstalled":
+        elif not user and result["status"] == "uninstalled":
             state = adapters.state_dir(root)
             for file in [
                 state / "policy.json",
@@ -491,6 +619,9 @@ def main():
                 *state.glob("observed-*.json"),
             ]:
                 file.unlink(missing_ok=True)
+    result.setdefault("edition", clients.EDITION)
+    if user:
+        result["scope"] = "global"
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
     elif "decision" in result:

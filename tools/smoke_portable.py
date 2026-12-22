@@ -56,6 +56,15 @@ def smoke(folder):
     assert run("uninstall")["status"] == "uninstalled"
     assert not (project / "AGENTS.md").exists()
     assert (
+        run("install", "--global", "--agents", "chatgpt,claude-desktop,opencode.app")[
+            "scope"
+        ]
+        == "global"
+    )
+    assert run("doctor")["status"] == "installed"
+    assert not (project / "AGENTS.md").exists() and not (home / "AGENTS.md").exists()
+    assert run("uninstall", "--global")["status"] == "uninstalled"
+    assert (
         run("uninstall", "--cli-only", cwd=home, package=True)["status"] == "cli-only"
     )
     assert not dest.exists()

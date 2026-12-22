@@ -151,7 +151,7 @@ def _ignore(name, tracked):
 def scope(root):
     """The baseline is HEAD, not the staged index. Include untracked inputs."""
     paths, base, errors = {}, None, []
-    if (root / ".git").exists():
+    if any((p / ".git").exists() for p in (root, *root.parents) if p != Path.home()):
         ref = git(root, "rev-parse", "--verify", "HEAD", optional=True)
         if ref:
             base = ref.decode().strip()
@@ -162,6 +162,7 @@ def scope(root):
         args = (
             [
                 "diff",
+                "--relative",
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-renames",
@@ -219,7 +220,7 @@ def _raise(error):
 def previous(root, base, name):
     if not base:
         return ""
-    content = git(root, "show", base + ":" + name, optional=True)
+    content = git(root, "show", base + ":./" + name, optional=True)
     if content is None or len(content) > MAX_SOURCE:
         return ""
     return content.decode("utf-8", "replace")

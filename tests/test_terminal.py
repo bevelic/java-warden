@@ -320,9 +320,242 @@ class TerminalIntegration(unittest.TestCase):
         self.assertFalse((outside / "bin/warden").exists())
 
     def test_skill_without_hooks(self):
-        data = self.jsoncli("install", "--agents", "kimi,zcode,opencode", "--hooks")
+        data = self.jsoncli("install", "--agents", "kimi,kiro,zed", "--hooks")
         self.assertFalse(data["hooks"])
         self.assertFalse(self.jsoncli("doctor")["hook_events"])
+
+    def test_global_desktops_and_ide_aliases(self):
+        first = self.jsoncli(
+            "install",
+            "--global",
+            "--agents",
+            "chatgpt,claude-desktop,opencode.app,codex,vscode,idea",
+        )
+        self.assertEqual(first["agents"], ["codex", "claude", "opencode", "vscode"])
+        self.assertEqual(first["hook_clients"], ["codex", "claude", "opencode"])
+        self.assertEqual(
+            first["changed"].count(".agents/skills/java-warden/SKILL.md"), 1
+        )
+        self.assertNotIn(
+            ".java-warden/runtime/warden.py",
+            (self.home / ".agents/skills/java-warden/SKILL.md").read_text(),
+        )
+        self.assertFalse((self.home / "AGENTS.md").exists())
+        self.assertFalse((self.project / "AGENTS.md").exists())
+        self.assertTrue(
+            (self.home / ".config/opencode/plugins/java-warden.js").is_file()
+        )
+        self.assertFalse(
+            self.jsoncli("install", "--global", "--agents", "codex")["changed"]
+        )
+        self.assertEqual(self.jsoncli("doctor")["scope"], "global")
+        self.runcli("uninstall", "--cli-only", code=3)
+        self.jsoncli("uninstall", "--global")
+        self.assertFalse(
+            (self.home / ".config/opencode/plugins/java-warden.js").exists()
+        )
+        self.assertTrue((self.home / ".local/bin/warden").is_file())
+
+    def test_global_hooks_scope_changed_java_and_non_java(self):
+        self.jsoncli("install", "--agents", "codex", "--global")
+        launcher = self.home / ".local/bin/warden"
+
+        def send(cwd, event):
+            return json.loads(
+                self.runcli(
+                    "hook",
+                    "--global",
+                    "--event",
+                    event,
+                    "--client",
+                    "codex",
+                    input=json.dumps(
+                        {
+                            "session_id": "demo",
+                            "cwd": str(cwd),
+                            "hook_event_name": "SessionStart"
+                            if event == "start"
+                            else "Stop",
+                        }
+                    ),
+                    cwd=self.home,
+                    executable=launcher,
+                )
+            )
+
+        for cwd in (
+            self.home,
+            self.home / "work",
+            self.base,
+            Path("/"),
+            Path("relative"),
+        ):
+            self.assertEqual(send(cwd, "start"), {})
+        self.assertFalse(list((self.base / "state").glob("*/*/session-*")))
+        module = self.project / "module/src/main/java"
+        module.mkdir(parents=True)
+        self.assertIn("hookSpecificOutput", send(module, "start"))
+        (self.project / "Notes.md").write_text("docs only")
+        self.assertEqual(send(module, "stop"), {})
+        (module / "X.java").write_text("class X {}")
+        self.assertEqual(send(module, "stop")["decision"], "block")
+        self.assertEqual(send(module, "stop"), {})
+        self.assertTrue(self.jsoncli("doctor", cwd=module)["runtime_verified"])
+        self.assertTrue(
+            self.jsoncli("doctor", "--global", cwd=self.home)["runtime_verified"]
+        )
+        self.jsoncli("install", "--agents", "codex", "--hooks")
+        self.assertEqual(send(module, "start"), {})
+
+    def test_global_merge_user_preferences_and_detect_missing_hook(self):
+        config = self.home / ".claude/settings.json"
+        config.parent.mkdir()
+        config.write_text('{"other":1}')
+        self.jsoncli("install", "--global", "--agents", "claude")
+        prefs = json.loads(config.read_text())
+        prefs["theme"] = "auto"
+        config.write_text(json.dumps(prefs))
+        self.assertEqual(self.jsoncli("doctor")["status"], "installed")
+        prefs["hooks"]["Stop"].clear()
+        config.write_text(json.dumps(prefs))
+        self.assertEqual(self.jsoncli("doctor", code=2)["status"], "attention")
+        self.jsoncli("uninstall", "--global")
+        self.assertEqual(json.loads(config.read_text())["theme"], "auto")
+
+    def test_global_zcode_disabled_by_owner(self):
+        config = self.home / ".zcode/cli/config.json"
+        config.parent.mkdir(parents=True)
+        original = '{"hooks":{"enabled":false,"events":{}}}'
+        config.write_text(original)
+        result = self.jsoncli("install", "--global", "--agents", "zcode")
+        self.assertFalse(result["hooks"])
+        self.assertEqual(config.read_text(), original)
+
+    def test_global_protocols_and_hook_removal(self):
+        args = [
+            "install",
+            "--global",
+            "--agents",
+            "cursor,zcode,kimi,gemini,copilot,opencode",
+        ]
+        data = self.jsoncli(*args)
+        self.assertEqual(len(data["hook_clients"]), 6)
+        self.assertIn("[[hooks]]", (self.home / ".kimi/config.toml").read_text())
+        config = json.loads((self.home / ".zcode/cli/config.json").read_text())
+        self.assertTrue(config["hooks"]["enabled"])
+        self.assertEqual(
+            config["hooks"]["events"]["Stop"][0]["hooks"][0]["type"], "process"
+        )
+        for name in ("kimi", "cursor", "gemini", "copilot"):
+            for event in ("start", "stop"):
+                payload = {
+                    "cwd": str(self.project),
+                    "session_id": "f",
+                    "hook_event_name": "SessionStart" if event == "start" else "Stop",
+                }
+                if name == "cursor":
+                    payload = {
+                        "workspace_roots": [str(self.project)],
+                        "conversation_id": "f",
+                        "status": "completed",
+                    }
+                elif name == "copilot":
+                    payload = {"cwd": str(self.project), "sessionId": "f"}
+                elif name == "gemini" and event == "stop":
+                    payload["hook_event_name"] = "AfterAgent"
+                if event == "stop":
+                    (self.project / "App.java").write_text("// " + name)
+                value = self.runcli(
+                    "hook",
+                    "--global",
+                    "--client",
+                    name,
+                    "--event",
+                    event,
+                    input=json.dumps(payload),
+                    code=2 if name == "kimi" and event == "stop" else 0,
+                )
+                if event == "stop" and name != "kimi":
+                    reply = json.loads(value)
+                    if name == "cursor":
+                        self.assertIn("followup_message", reply)
+                    else:
+                        self.assertEqual(
+                            reply["decision"], "deny" if name == "gemini" else "block"
+                        )
+        self.assertFalse(self.jsoncli(*args, "--no-hooks")["hooks"])
+        for p in (
+            ".zcode/cli/config.json",
+            ".kimi/config.toml",
+            ".gemini/settings.json",
+            ".copilot/hooks/java-warden.json",
+            ".cursor/hooks.json",
+            ".config/opencode/plugins/java-warden.js",
+        ):
+            self.assertFalse((self.home / p).exists(), p)
+
+    def test_user_and_project_migrate_together(self):
+        import zipfile
+
+        # A synthetic policy module exercises both migrations without any private content.
+        bundle = self.base / "fixture.pyz"
+        with zipfile.ZipFile(self.bundle) as src, zipfile.ZipFile(bundle, "w") as out:
+            for f in src.namelist():
+                content = src.read(f)
+                if f == "edition.py":
+                    content = content.replace(
+                        b"PROTECTED = False", b"PROTECTED = True"
+                    ).replace(b".java-warden-fincone", b".java-warden")
+                elif f == "__main__.py":
+                    # Like the sealed installer, always put the public launcher on PATH.
+                    content = content.replace(
+                        b"sys._warden_archive=Path(sys.argv[0]).resolve()",
+                        f"sys._warden_archive=Path({str(self.bundle)!r})".encode(),
+                    )
+                elif f != "bootstrap.py":
+                    content = content.replace(b"java-warden", b"java-warden-fincone")
+                out.writestr(f, content)
+        args = ("install", "--global", "--agents", "codex,claude")
+        self.install()
+        self.jsoncli(*args)
+        pub = self.home / ".agents/skills/java-warden/SKILL.md"
+        alt = self.home / ".agents/skills/java-warden-fincone/SKILL.md"
+        self.jsoncli(*args, "--dry-run", executable=bundle)
+        self.assertTrue(pub.exists())
+        self.assertFalse(alt.exists())
+        alt.parent.mkdir(parents=True)
+        alt.write_text("unmanaged")
+        self.runcli(*args, executable=bundle, code=3)
+        self.assertTrue(pub.exists())
+        self.assertEqual(alt.read_text(), "unmanaged")
+        alt.unlink()
+        data = self.jsoncli(*args, executable=bundle)
+        self.assertEqual(data["replaced"], "public")
+        self.assertFalse(pub.exists())
+        self.assertTrue(alt.is_file())
+        self.assertFalse((self.project / ".java-warden/runtime/warden.py").exists())
+        self.assertTrue((self.project / ".java-warden-fincone/.gitignore").exists())
+        entry = self.home / ".local/bin/warden"
+        for command in ("doctor", "plan", "rules"):
+            self.assertEqual(
+                self.jsoncli(command, executable=entry)["edition"], "fincone"
+            )
+        data = self.jsoncli(*args, "--public", executable=entry)
+        self.assertEqual(data["replaced"], "fincone")
+        self.assertTrue(pub.is_file())
+        self.assertFalse(alt.exists())
+        self.assertFalse(
+            (self.project / ".java-warden-fincone/runtime/warden.py").exists()
+        )
+        self.assertTrue((self.project / ".java-warden/runtime/warden.py").is_file())
+        self.assertEqual(
+            (self.project / "AGENTS.md")
+            .read_text()
+            .count("<!-- java-warden:begin -->"),
+            1,
+        )
+        for f in (self.project / ".codex/hooks.json", self.home / ".codex/hooks.json"):
+            self.assertEqual(len(json.loads(f.read_text())["hooks"]["Stop"]), 1)
 
 
 if __name__ == "__main__":

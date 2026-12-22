@@ -1,7 +1,6 @@
 """Install an executable public zipapp. Never put decrypted policies on PATH."""
 
 import hashlib
-import json
 import os
 import shutil
 import subprocess
@@ -20,7 +19,11 @@ MARKER = (
 
 
 def target():
-    return Path.home() / ".local/bin" / ("warden.cmd" if os.name == "nt" else "warden")
+    return (
+        Path.home().resolve()
+        / ".local/bin"
+        / ("warden.cmd" if os.name == "nt" else "warden")
+    )
 
 
 def global_command(dry=False, remove=False):
@@ -60,55 +63,83 @@ def global_command(dry=False, remove=False):
     }
 
 
-def locate(start):
-    """Never cross an unrelated Git root or search the home directory."""
+BUILD_FILES = (
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+)
+
+
+def locate(start, java_only=False):
+    """Resolve one Java root, without walking an arbitrary directory tree."""
     home = Path.home().resolve()
     candidate = None
     for folder in (start, *start.parents):
-        if folder == home or folder == folder.parent:
+        if folder in (home, folder.parent):
             break
-        if any(
+        if not java_only and any(
             (folder / n / "runtime/warden.py").is_file()
             for n in (".java-warden", edition.OTHER_RUNTIME)
         ):
             return folder
-        if (folder / ".git").exists():
-            return folder
         if any(
-            (folder / f).is_file()
-            for f in (
-                "pom.xml",
-                "build.gradle",
-                "build.gradle.kts",
-                "settings.gradle",
-                "settings.gradle.kts",
-            )
+            (folder / f).is_file() and not (folder / f).is_symlink()
+            for f in BUILD_FILES
+        ) or any(
+            (folder / n).is_dir() and not (folder / n).is_symlink()
+            for n in ("src/main/java", "src/test/java")
         ):
             candidate = folder
+        if (folder / ".git").exists():
+            if not candidate and any(
+                p.is_file() and not p.is_symlink() for p in folder.glob("*.java")
+            ):
+                candidate = folder
+            if not candidate and java_only:
+                # Only inspect direct modules in a Git repository. Do not descend into user workspaces.
+                for i, sub in enumerate(folder.iterdir()):
+                    if i >= 128:
+                        break
+                    if (
+                        sub.name.startswith(".")
+                        or sub.is_symlink()
+                        or not sub.is_dir()
+                        or sub.name in ("node_modules", "target", "build", "dist")
+                    ):
+                        continue
+                    if any((sub / f).is_file() for f in BUILD_FILES):
+                        candidate = folder
+                        break
+            return candidate if java_only else (candidate or folder)
     return candidate
 
 
-def internal_project(root, args):
+def launcher_data():
+    raw = Path(sys._warden_archive).read_bytes()
+    return target(), raw if raw.startswith(MARKER) else MARKER + raw
+
+
+def internal_project(root, args, user=False):
     """Use only a runtime with locally recorded hashes. Never import from the working tree."""
-    if (
-        edition.PROTECTED
-        or not (root / edition.OTHER_RUNTIME / "runtime/warden.py").is_file()
-    ):
+    if edition.PROTECTED:
         return None
-    state = adapters.state_dir(root)
-    manifest = (
-        state.parent.parent
-        / edition.OTHER_RUNTIME.lstrip(".")
-        / state.name
-        / "install.json"
-    )
-    if not manifest.is_file() or manifest.is_symlink():
+    if not user and not (root / edition.OTHER_RUNTIME / "runtime/warden.py").is_file():
+        return None
+    m = adapters._load(root, user, adapters.OTHER)
+    if not m:
+        if user:
+            return None
         raise ValueError("未找到内部版本机安装记录，请在可信项目内重新安装")
-    records = json.loads(manifest.read_bytes())["files"]
+    records = m["files"]
     with tempfile.TemporaryDirectory(prefix="warden-dispatch-") as temp:
         folder = Path(temp)
         for name in (
             "adapters.py",
+            "clients.py",
+            "opencode.js",
+            "SKILL.md",
             "builds.py",
             "checks.py",
             "engine.py",
@@ -122,7 +153,16 @@ def internal_project(root, args):
         ):
             rel = edition.OTHER_RUNTIME + "/runtime/" + name
             if (
-                name in ("terminal.py", "command.py", "standards.py", "handbook.tsv")
+                name
+                in (
+                    "clients.py",
+                    "opencode.js",
+                    "SKILL.md",
+                    "terminal.py",
+                    "command.py",
+                    "standards.py",
+                    "handbook.tsv",
+                )
                 and rel not in records
             ):
                 continue
@@ -139,8 +179,7 @@ def internal_project(root, args):
                 "-s",
                 str(folder / "warden.py"),
                 *args,
-                "--project",
-                str(root),
+                *([] if user or "--project" in args else ["--project", str(root)]),
             ],
             check=False,
         ).returncode

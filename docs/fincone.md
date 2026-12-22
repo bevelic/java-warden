@@ -6,13 +6,13 @@
 
 ## 交互式安装
 
-在目标项目根目录执行。需要 Python 3.9+、Node.js 18+、Git 和 curl。Node.js 仅用于发行包验码与解密。无需使用 GitHub 账号。安装后日常验证无需输入访问码。
+在任意目录执行一次即可跨 Java 工程使用。需要 Python 3.9+、Node.js 18+、Git 和 curl。Node.js 仅用于发行包验码与解密。无需使用 GitHub 账号。安装后日常验证无需输入访问码。
 
 ```sh
-curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/bootstrap.py | python3 -I - install --project "$PWD" --agents auto --hooks
+curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh | sh -s -- --global --fincone
 ```
 
-安装过通用命令后，也可在项目内运行 `warden install --fincone --hooks`。用户命令本身不包含解密规则。默认分层模式也检查持久化枚举、查询构造和测试命名。访问码只在本地交互终端输入。在线安装会先验码，再下载、核对摘要并解密。若需审阅，可先阅读[在线引导器](../bootstrap.py)。切换版本前，请先卸载同项目中的另一版本。
+安装过通用命令后，也可直接运行 `warden install --global --fincone`。用户命令本身不包含解密规则。默认分层模式也检查持久化枚举、查询构造和测试命名。访问码只在本地交互终端输入。在线安装会先验码，再下载、核对摘要并解密。若需审阅，可先阅读[在线引导器](../bootstrap.py)。切换时先验码和预检，再替换已登记的另一版。切回通用版运行 `warden install --global --public`。
 
 ## 先下载，再离线安装
 
@@ -25,21 +25,21 @@ curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/boots
 将安装包交给已授权的内部使用者。单独安装时重新输入访问码。
 
 ```sh
-python3 -I java-warden-fincone.pyz install --project /path/to/project --agents auto --hooks
+python3 -I java-warden-fincone.pyz install --global
 ```
 
-GitHub 公开附件允许直接获取密文。访问码保护解密与安装，不能阻止复制密文。旧发行包不会因新版换码而失效。安装后本地运行时包含解密规则，工具为内部运行时目录写入 Git 忽略文件。请核对项目变更，避免另行提交或分发解密文件。
+GitHub 公开附件允许直接获取密文。访问码保护解密与安装，不能阻止复制密文。旧发行包不会因新版换码而失效。安装后本地运行时包含解密规则，全局接入的解密文件仅在用户目录。单独安装到项目时，工具为内部运行时目录写入 Git 忽略文件。请核对项目变更，避免另行提交或分发解密文件。
 
 ## 验证与卸载
 
 ```sh
-python3 .java-warden-fincone/runtime/warden.py doctor
-python3 .java-warden-fincone/runtime/warden.py plan --focus query
+warden doctor --global
+warden plan --focus query
 ```
 
 可直接使用 `warden doctor` 查看受管文件和收到的事件。项目选择 Maven 或 Gradle 由实际构建入口决定。检测到 Wind Maven 项目时，验证命令会尝试关闭跳过测试和忽略失败设置，最终仍以新产生的报告为依据。跨模块测试会查找共享 tests 目录。仅在已授权的可信构建中运行验证。其他选项见[命令参考](usage.md)，将运行时目录改为 `.java-warden-fincone`。
 
-卸载时在项目根目录执行 `warden uninstall`，或运行 `python3 .java-warden-fincone/runtime/warden.py uninstall`。本机状态位于 XDG_STATE_HOME 或默认状态根下的 java-warden-fincone 子目录，不与通用版共用缓存。
+用户接入运行 `warden uninstall --global`。如果曾用 `--project` 单独接入，卸载时在项目根目录执行 `warden uninstall`，或运行 `python3 .java-warden-fincone/runtime/warden.py uninstall`。本机状态位于 XDG_STATE_HOME 或默认状态根下的 java-warden-fincone 子目录，不与通用版共用缓存。
 
 ## 框架适配参考
 

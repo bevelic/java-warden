@@ -1,13 +1,13 @@
 ## Java 守望者
 
-新增中文终端界面、可独立安装的 `warden` 命令、覆盖备份、客户端预检和实际钩子记录。通用版包含 90 条检测，内部版再增加 32 条。可用 `warden rules` 查询 324 项黄山版复核提示。
+新增跨项目接入、桌面与 IDE 检测、自动切换版本。Fincone 继承通用版能力并增加专项规则。旧版用户可选下面一条命令更新。
 
 ```sh
-curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh | sh -s -- --cli-only
-warden
+curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh | sh -s -- --global --public
+curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh | sh -s -- --global --fincone
 ```
 
-两个版本来自同一次构建。请在可信项目中任选一个版本安装。
+`warden clients` 查看本机发现的工具。按客户端提示审核钩子，开启 Java 工程新会话后运行 `warden doctor` 核对实际触发记录。已验证 Codex、Claude Code、OpenCode 命令行的本地补验流程，桌面和编辑器的生效情况取决于执行后端。详见[客户端说明](https://github.com/bevelic/java-warden/blob/main/docs/03-clients.md)。
 
 | 文件 | 用途 |
 |---|---|

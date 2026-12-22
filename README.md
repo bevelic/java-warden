@@ -15,43 +15,54 @@
 
 **Java Warden 让编程 Agent 在回复前检查自己的改动。** 你照常提需求，Agent 按项目约定设计和编码，运行必要的回归测试，定位问题、修复并复验。交付时只需告诉你结果，以及仍然没能验证的部分。
 
-它把项目指令、[Agent Skill](warden/SKILL.md) 和本地检查器装进同一个工程。不额外调用模型，不需要新的 API Key，也不要求业务仓库接入 CI。
+它通过[Agent Skill](warden/SKILL.md)、客户端钩子和本地检查器协作。可以一次安装供多个 Java 工程使用，也可以只接入指定项目。不额外调用模型，不需要新的 API Key，也不要求业务仓库接入 CI。
 
 ## 快速安装
 
 需要 Python 3.9+。macOS、Linux 或 WSL 可使用下面的安装脚本。Git 工程按工作区差异检查，Java 测试复用现有的 JDK 和构建工具。
 
-**第一次使用，先装命令。** 在任意目录执行一次，不会修改项目或客户端配置。
+**为当前用户安装一次**，在任意目录选择下面一条命令。默认检测本机客户端，跳过未发现的工具，给支持的客户端开启钩子。新会话从 Java 工程打开，日常开发直接提需求。
+
+**通用版**
 
 ```sh
-curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh | sh -s -- --cli-only
+curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh | sh -s -- --global
 ```
 
-进入可信 Java 项目，运行 **`warden install -i`**。按提示选择客户端和 Hooks，确认后生效。已有项目可以重复安装。默认命令位置为 `~/.local/bin/warden`，安装器不会改动你的 shell 配置。Windows 原生终端与 PATH 配置见[分平台说明](docs/usage.md)。
+**Fincone 内部版** 需要 Node.js 18+，按终端提示输入访问码。
+
+```sh
+curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh | sh -s -- --global --fincone
+```
 
 ```text
-  Java 守望者   项目接入
-  ──────────────────────────────────────────
+  Java 守望者    用户全局接入
+  ──────────────────────────────────────────────────
   客户端预检
-  ✓ Codex       Skill + Hooks   命令行
-  ✓ Claude Code Skill + Hooks   命令行
-  – Kimi        未检测到，跳过
-  ✓ ZCode       Skill           桌面应用
-  ✓ OpenCode    Skill           命令行
+  ✓ Codex           Skill + Hooks       ChatGPT.app（Codex） · 命令行 codex
+  ✓ Claude Code     Skill + Hooks       Claude.app · 命令行 claude
+  ✓ ZCode           Skill + Hooks       ZCode.app
+  ✓ OpenCode        Skill + 插件        OpenCode.app · 命令行 opencode
+  ✓ VS Code         Skill               Visual Studio Code.app
+  – 未检测到，跳过 · Kimi CLI、Gemini CLI、Cursor
 ```
 
-这是预检示例。只输入 `warden` 显示命令指南。常用操作如下。
+上面是预检示例。`--global` 不会往每个新项目写配置，也不会创建 `~/AGENTS.md` 或 `~/CLAUDE.md`。Codex 等客户端可能要求你先审核钩子。打开本机代码会话后，在该 Java 工程运行 `warden doctor` 确认实际回调。
 
-| 在项目内执行 | 作用 |
+| 常用命令 | 作用 |
 |---|---|
-| `warden install --hooks` | 自动选择客户端并安装通用版 |
-| `warden install --fincone --hooks` | 在终端验码后安装内部版 |
-| `warden doctor` | 查看文件完整性和每个宿主实际发来的事件 |
-| `warden rules BigDecimal` | 本地查询开发规范与检查编号 |
+| `warden clients` | 分别列出桌面应用、命令、编辑器和可用能力 |
+| `warden install --global -i` | 交互选择客户端，预览后确认 |
+| `warden install --global --fincone` | 验码切换到内部版 |
+| `warden install --global --public` | 切换到通用版 |
+| `warden doctor --global` | 检查用户级配置和触发记录 |
+| `warden rules BigDecimal` | 本地查询规范与检查编号 |
 | `warden plan --focus query` | 查看本次改动的重点和预期测试范围 |
-| `warden verify` | 检查当前差异，保留缺少的证据说明 |
+| `warden verify` | 检查当前差异，列出缺少的证据 |
 | `warden verify --run` | 在获准的项目执行必要构建，核实本次报告 |
-| `warden uninstall` | 卸载当前项目，保留命令和用户改动 |
+| `warden uninstall --global` | 移除用户接入，保留命令和个人设置 |
+
+只需要命令时，把 `--global` 换成 `--cli-only`，无需选择版本。默认位置为 `~/.local/bin/warden`，安装器不会改动 shell 配置。Windows 原生终端与 PATH 配置见[分平台说明](docs/usage.md)。
 
 ### 直接安装到项目
 
@@ -71,7 +82,7 @@ curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/insta
 **Fincone 内部版**
 
 ```sh
-curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/bootstrap.py | python3 -I - install --project "$PWD" --agents auto --hooks
+curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh | sh -s -- --fincone --project "$PWD" --agents auto --hooks
 ```
 
 添加 `--dry-run` 可预览，`--no-cli` 只接入项目。重复安装时自动更新原有受管文件，发现外部编辑会先停下。确认需要覆盖时可用 `--overwrite` 先备份再更新。同名的其他程序不会被覆盖。若当前位置是用户主目录，默认仅安装命令，不在主目录创建项目文件。
@@ -87,7 +98,7 @@ curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/boots
 
 ![价格上限示例。小于条件在 PriceTest.java 第 5 行失败，改成小于等于后 1 个测试通过，相同输入再次检查时复用结果。](docs/assets/boundary.svg)
 
-[可复现的 Maven 样例](tools/smoke_maven.py)实际触发了这次失败，验证器只返回项目内的失败位置和测试计数。样例脚本提供已知修复，日常开发由当前 Agent 修改代码。这个实验验证了检查和复验流程，尚未验证五个客户端都能自主完成修复。
+[可复现的 Maven 样例](tools/smoke_maven.py)实际触发了这次失败，验证器只返回项目内的失败位置和测试计数。样例脚本提供已知修复，日常开发由当前 Agent 修改代码。这个实验验证了检查和复验流程，尚未验证所有客户端都能自主完成修复。
 
 ## 工作流程
 
@@ -126,15 +137,17 @@ flowchart TD
 
 ### 客户端支持
 
-| 宿主 | 安装内容 | 交付前能力 |
+| 宿主或执行环境 | 能力 | 已验证的范围 |
 |---|---|---|
-| Codex | AGENTS.md、.agents/skills | 已实测 Skill 发现、启动、结束与请求补验 |
-| Claude Code | CLAUDE.md、.claude/skills | 已实测启动、结束与请求补验 |
-| Kimi Code | AGENTS.md、.kimi/skills | 项目指令和 Skill 引导自主验收 |
-| ZCode | AGENTS.md、.zcode/skills | 项目指令和 Skill 引导自主验收 |
-| OpenCode | AGENTS.md、.opencode/skills | 已实测 Skill 发现，依靠指令主动验收 |
+| ChatGPT.app 本地 Codex、Codex App / CLI / IDE 扩展 | Skill、SessionStart、Stop | 已实测 Codex CLI 启动、结束与补验 |
+| Claude Desktop 的 Code、Claude Code CLI / IDE | Skill、SessionStart、Stop | 已实测 Claude Code CLI 启动、结束与补验 |
+| OpenCode.app、OpenCode CLI | Skill、服务端插件 | 已实测 2.6.7 的上下文注入与空闲前补验，依赖实验接口 |
+| ZCode | Skill、进程钩子 | 已发现 Skill，进程命令测试通过，完整会话未验证 |
+| Kimi CLI、Gemini CLI、Cursor、GitHub Copilot | Skill、按宿主适配事件。Kimi 仅用户级钩子 | 已测配置和协议，未验证宿主真实调度 |
+| VS Code、Junie、Kiro、Zed、Antigravity、Windsurf、Devin | Skill 或原生规则 | 按实际使用的 Agent 决定是否有钩子 |
+| IntelliJ IDEA、Android Studio 等 JetBrains IDE、Cline、Roo Code | 项目规则或 Skill | 需安装对应助手，使用项目级接入 |
 
-`auto` 通过可执行文件、macOS 应用、项目配置与安装记录选择客户端。也可指定 `--agents codex,claude`。安装成功仅说明文件就位。钩子需要宿主支持与授权，无法保证客户端一定拦住最终答复。[查看客户端差异](docs/03-clients.md)
+普通聊天、远程会话和未启用编程助手的编辑器不会自动运行本机检查。桌面端与 CLI 可能使用不同版本。`warden clients` 展示发现依据，`warden doctor` 展示配置和实际事件。详见[客户端差异与验证方式](docs/03-clients.md)。
 
 ## 项目约定与验收
 
@@ -156,14 +169,15 @@ warden configure --profile layered \
 <details>
 <summary><strong>诊断、切换版本与卸载</strong></summary>
 
-两个版本共用命令，按当前项目自动选择。
+**同一用户只选一个版本。** 内部版继承通用能力，增加内部规则。安装器不会猜测项目属于哪家公司。切换时先验码和检查冲突，自动替换本机清单中可定位的旧版接入。可先加 `--dry-run` 查看受影响的工程。旧版只有摘要、缺少路径的项目，需要在原项目目录执行一次指定版本的安装。
 
 ```sh
-warden doctor
-warden uninstall
+warden doctor --global
+warden uninstall --global
+warden uninstall --cli-only
 ```
 
-再次执行 `warden uninstall --cli-only` 可单独移除用户命令。切换版本前先卸载原版。卸载会尝试恢复原有配置，保留后续用户编辑。若出现 `partial`，请核对列出的冲突文件。勿提前移除本机状态或移动项目。[完整命令参考](docs/usage.md)
+项目级接入在原项目目录运行 `warden uninstall`。卸载会尝试恢复原有配置，保留后续用户编辑。若出现 `partial`，请核对列出的冲突文件。勿提前移除本机状态或移动项目。[完整命令参考](docs/usage.md)
 
 </details>
 

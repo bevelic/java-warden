@@ -1,4 +1,4 @@
-"""Project-only client integration. No global config or model calls."""
+"""Reversible project and user integration, with preflight and edition migration."""
 
 import hashlib
 import json
@@ -9,15 +9,13 @@ import sys
 import time
 from pathlib import Path
 
+import clients as hosts
 import edition
 
-CLIENTS = {
-    "codex": ".agents",
-    "claude": ".claude",
-    "kimi": ".kimi",
-    "zcode": ".zcode",
-    "opencode": ".opencode",
-}
+CLIENTS = hosts.SPECS
+desktop = hosts.desktop
+PRODUCT = hosts.PRODUCT
+OTHER = edition.OTHER_RUNTIME.lstrip(".")
 BEGIN = "<!-- java-warden:begin -->"
 END = "<!-- java-warden:end -->"
 MANIFEST = ".java-warden/install.json"
@@ -30,19 +28,16 @@ def _root(root):
     return root.resolve()
 
 
-def state_dir(root):
+def state_dir(root, product=PRODUCT):
     base = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local/state"))
     if not base.is_absolute():
         raise ValueError("XDG_STATE_HOME 必须为绝对路径")
-    return base / "java-warden" / _hash(os.fsencode(root.resolve()))
+    return base / product / _hash(os.fsencode(root.resolve()))
 
 
 def _path(root, rel):
     if rel == MANIFEST:
-        directory = state_dir(root)
-        if directory.is_symlink() or (directory / "install.json").is_symlink():
-            raise ValueError("状态目录不能是符号链接")
-        return directory / "install.json"
+        return manifest_path(root)
     rel = Path(rel)
     if rel.is_absolute() or ".." in rel.parts:
         raise ValueError("无效项目路径 · " + str(rel))
@@ -83,188 +78,365 @@ def _atomic(path, data):
             temp.unlink()
 
 
-def _load(root):
-    raw = _read(root, MANIFEST)
-    if raw is None:
+def manifest_path(root, user=False, product=PRODUCT):
+    directory = state_dir(root, product)
+    if directory.parent.is_symlink():
+        raise ValueError("状态目录不能是符号链接")
+    return _path(
+        directory.parent,
+        directory.name + ("/user-install.json" if user else "/install.json"),
+    )
+
+
+def _load(root, user=False, product=PRODUCT):
+    path = manifest_path(root, user, product)
+    if not path.exists():
         return None
-    m = json.loads(raw)
-    if m.get("schema") != 1 or not isinstance(m.get("files"), dict):
-        raise ValueError("安装清单格式不受支持")
-    allowed = {
-        "AGENTS.md",
-        "CLAUDE.md",
-        ".codex/hooks.json",
-        ".claude/settings.local.json",
-    }
-    allowed.add(".java-warden/.gitignore")
-    allowed.add(".agents/skills/java-warden/agents/openai.yaml")
-    allowed.update(d + "/skills/java-warden/SKILL.md" for d in CLIENTS.values())
-    for rel in m["files"]:
-        if rel not in allowed and Path(rel).parent != Path(".java-warden/runtime"):
+    m = json.loads(path.read_bytes())
+    if (
+        m.get("schema") != 1
+        or not isinstance(m.get("files"), dict)
+        or m.get("root", str(root)) != str(root)
+        or not set(m["agents"]) <= CLIENTS.keys()
+    ):
+        raise ValueError("安装清单格式或位置不受支持")
+    allowed = hosts.allowed(user, product)
+    for rel, item in m["files"].items():
+        if rel not in allowed and Path(rel).parent != Path("." + product + "/runtime"):
             raise ValueError("安装清单路径无效")
+        if item["kind"] not in ("owned", "block", "hooks"):
+            raise ValueError("安装清单类型无效")
         _path(root, rel)
     return m
 
 
-def desktop(name):
-    if sys.platform == "darwin":
-        app = {
-            "zcode": "ZCode",
-            "opencode": "OpenCode",
-            "codex": "Codex",
-            "claude": "Claude",
-        }.get(name)
-        if app and any(
-            (directory / (app + ".app")).is_dir()
-            for directory in (Path("/Applications"), Path.home() / "Applications")
-        ):
-            return True
-    return False
-
-
 def discover(root, agents, previous):
-    explicit = agents != "auto"
-    wanted = {x.strip() for x in agents.split(",") if x.strip()} if explicit else set()
-    if explicit and (not wanted or wanted.difference(CLIENTS)):
-        raise ValueError("客户端请使用 auto 或用逗号分隔 " + ", ".join(CLIENTS))
-    existing = set(previous["agents"] if previous else ())
-    clients = {}
-    for name, folder in CLIENTS.items():
-        if name in wanted:
-            source = "指定"
-        elif name in existing:
-            source = "已接入"
-        elif explicit:
-            source = "未选择"
-        elif shutil.which(name):
-            source = "命令行"
-        elif desktop(name):
-            source = "桌面应用"
-        elif (
-            name == "codex"
-            and (root / ".codex/config.toml").is_file()
-            or (
-                any(
-                    (root / folder / file).is_file()
-                    for file in (
-                        "config.toml",
-                        "settings.json",
-                        "opencode.json",
-                        "settings.local.json",
-                    )
-                )
-                and name != "codex"
-            )
-        ):
-            source = "项目配置"
+    return hosts.discover(root, agents, previous, desktop, shutil.which)
+
+
+class Changes:
+    """Virtualize removals during preflight. Commit only after validating every target."""
+
+    def __init__(self):
+        self.before = {}
+        self.after = {}
+        self.executable = None
+
+    def read(self, path):
+        if path not in self.before:
+            self.before[path] = path.read_bytes() if path.exists() else None
+        return self.after.get(path, self.before[path])
+
+    def put(self, path, data):
+        self.read(path)
+        if data != self.before[path]:
+            self.after[path] = data
         else:
-            source = "未检测到"
-        clients[name] = source
-    return clients
+            self.after.pop(path, None)
+
+    def commit(self):
+        applied = []
+        try:
+            for path, data in self.after.items():
+                if (
+                    path.is_symlink()
+                    or (path.read_bytes() if path.exists() else None)
+                    != self.before[path]
+                ):
+                    raise ValueError("安装期间文件发生变化 · " + str(path))
+                if data is None:
+                    path.unlink()
+                else:
+                    _atomic(path, data)
+                applied.append(path)
+                if path == self.executable:
+                    path.chmod(0o700)
+        except Exception:
+            for path in reversed(applied):
+                if (path.read_bytes() if path.exists() else None) == self.after[path]:
+                    if self.before[path] is None:
+                        path.unlink()
+                    else:
+                        _atomic(path, self.before[path])
+            raise
+
+
+def _strip_hooks(raw, groups):
+    data = json.loads(raw)
+    config = data.get("hooks", {})
+    if any(g.get("hooks", [{}])[0].get("type") == "process" for g in groups.values()):
+        config = config.get("events", {})
+    for event, group in groups.items():
+        entries = config.get(event, [])
+        if group in entries:
+            entries.remove(group)
+            if not entries:
+                config.pop(event, None)
+    return _json(data)
+
+
+def _json(data):
+    return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode()
+
+
+def _restore(tx, root, rel, item):
+    path = _path(root, rel)
+    raw = tx.read(path)
+    if raw is None:
+        return True
+    if _hash(raw) == item["sha256"]:
+        restored = (
+            bytes.fromhex(item["original"])
+            if item.get("original") is not None
+            else None
+        )
+    elif item["kind"] == "hooks":
+        restored = _strip_hooks(raw, item["detail"])
+    elif item["kind"] == "block" and item["detail"].encode() in raw:
+        restored = raw.replace(item["detail"].encode(), b"", 1)
+    else:
+        return False
+    tx.put(path, restored)
+    return True
+
+
+def _remove(tx, root, user, product, m, switching=False):
+    changed, preserved = [], []
+    for rel, item in reversed(list(m["files"].items())):
+        if (rel == "." + product + "/.gitignore" and preserved) or not _restore(
+            tx, root, rel, item
+        ):
+            preserved.append(rel)
+        elif _path(root, rel) in tx.after:
+            changed.append(rel)
+    if preserved and switching:
+        raise ValueError(
+            "旧版本受管文件已有改动，切换已取消 · " + str(root / preserved[0])
+        )
+    dest = manifest_path(root, user, product)
+    if preserved:
+        m.update(partial=True, files={rel: m["files"][rel] for rel in preserved})
+        tx.put(dest, _json(m))
+    else:
+        tx.put(dest, None)
+    return {
+        "status": "partial" if preserved else "uninstalled",
+        "changed": changed,
+        "preserved": preserved,
+    }
+
+
+def uninstall(root, user=False):
+    root = _root(root)
+    m = _load(root, user)
+    if not m:
+        return {"status": "not-installed", "changed": [], "preserved": []}
+    tx = Changes()
+    result = _remove(tx, root, user, PRODUCT, m)
+    tx.commit()
+    return result
+
+
+def _registered(product):
+    # Local install records only. Do not search workspaces or infer project ownership.
+    home = Path.home().resolve()
+    base = state_dir(home, product).parent
+    if base.is_symlink():
+        raise ValueError("状态目录不能是符号链接")
+    if manifest_path(home, True, product).exists():
+        yield home, True
+    for p in base.glob("*/install.json"):
+        if p.is_symlink() or p.parent.is_symlink() or len(p.parent.name) != 64:
+            continue
+        record = json.loads(p.read_bytes())
+        if "root" not in record:
+            continue  # Legacy hash-only records can be migrated in the selected directory.
+        root = Path(record["root"])
+        if not root.is_dir():
+            continue
+        if (
+            root.resolve() != root
+            or manifest_path(root, False, product) != p
+            or root in (home, Path(root.anchor))
+        ):
+            raise ValueError("旧版本安装位置发生变化，请核对 " + str(root))
+        yield root, False
 
 
 def install(
-    root: Path,
-    agents: str = "auto",
+    root,
+    agents="auto",
     hooks=None,
-    dry_run: bool = False,
+    dry_run=False,
     *,
     overwrite=False,
     preview=None,
+    user=False,
+    launcher=None,
 ):
     root = _root(root)
-    if root in (Path.home().resolve(), Path(root.anchor)):
-        raise ValueError("不能将主目录或文件系统根目录当作项目，请进入实际项目再安装")
-    if (root / edition.OTHER_RUNTIME / "runtime" / "warden.py").is_file():
-        raise ValueError("请先卸载同一项目内的另一版本，避免重复检查")
-    previous = _load(root)
+    home = Path.home().resolve()
+    if user and root != home or not user and root in (home, Path(root.anchor)):
+        raise ValueError("不能将主目录或文件系统根目录当作项目，请使用 --global")
+    tx = Changes()
+    other = set(_registered(OTHER))
+    if _load(root, user, OTHER):
+        other.add((root, user))
+    if (
+        not user
+        and (root / edition.OTHER_RUNTIME / "runtime/warden.py").is_file()
+        and (root, user) not in other
+    ):
+        raise ValueError("发现另一版本的文件但缺少本机安装记录，不会移除未知文件")
+    if (user or (home, True) in other) and not launcher:
+        raise ValueError("全局接入需要发行包和 warden 命令")
+    if launcher:
+        path, content = launcher
+        tx.executable = path
+        tx.put(path, content)
+    old = {}
+    for place, scope in sorted(other):
+        m = _load(place, scope, OTHER)
+        if not m or m.get("partial") or _load(place, scope):
+            raise ValueError("旧版清单存在冲突 · " + str(place))
+        old[place, scope] = m
+        _remove(tx, place, scope, OTHER, m, True)
+    prior = old.pop((root, user), None)
+    result = _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run)
+    if result["status"] == "unavailable":
+        return result
+    for (place, scope), m in old.items():
+        migrated = _stage(
+            tx, place, scope, ",".join(m["agents"]), m["hooks"], False, m, None, dry_run
+        )
+        if migrated["status"] == "unavailable":
+            raise ValueError("无法迁移旧版客户端 · " + str(place))
+    if other:
+        result["replaced"] = "public" if edition.PROTECTED else "fincone"
+        result["migrated"] = [str(p) for p, _ in sorted(other)]
+    if not dry_run:
+        tx.commit()
+    return result
+
+
+def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
+    previous = _load(root, user)
     if previous and previous.get("partial"):
         raise ValueError("上次卸载有冲突，请先检查 doctor 中保留的文件")
-    clients = discover(root, agents, previous)
-    selected = [n for n, how in clients.items() if how not in ("未选择", "未检测到")]
+    existing = previous or prior
+    clients = discover(root, agents, existing)
+    selected = [
+        n
+        for n, how in clients.items()
+        if how not in ("未选择", "未检测到") and hosts.supported(user, n)
+    ]
     if hooks is None:
-        hooks = bool(previous and previous["hooks"])
-    hooks = bool(hooks and set(selected).intersection({"codex", "claude"}))
-    windows_hooks = hooks and os.name == "nt"
-    if windows_hooks:
-        hooks = False
+        hooks = existing["hooks"] if existing else user
+    requested = bool(hooks)
+    active = [
+        n
+        for n in selected
+        if n in hosts.HOOKS
+        and hosts.hook_file(n, user)
+        and requested
+        and os.name != "nt"
+    ]
     info = {
         "agents": selected,
         "detected": clients,
-        "hooks": hooks,
-        "upgrade": bool(previous),
+        "hooks": bool(active),
+        "hook_clients": active,
+        "upgrade": bool(existing),
+        "scope": "global" if user else "project",
+        "edition": hosts.EDITION,
     }
-    if windows_hooks:
+    if prior:
+        info["switch"] = True
+    if requested and os.name == "nt":
         info["hook_warning"] = (
-            "Windows 原生命令行仅安装项目指令与 Skill。自动钩子请在 WSL 环境单独接入。"
+            "Windows 原生安装仅接入指令与 Skill，自动钩子可在 WSL 中单独启用。"
         )
-    if preview:
-        preview(info)
     if not selected:
+        if preview:
+            preview(info)
         return {
             **info,
             "status": "unavailable",
-            "reason": "未检测到可接入的客户端，可用 --agents 显式指定",
+            "reason": "此范围内没有可用客户端，可用 --agents 显式指定或改用项目接入",
         }
-    originals = {}
     drift = {}
+    records = {}
+    prev_files = previous["files"] if previous else {}
 
     def read(rel):
-        if rel not in originals:
-            originals[rel] = _read(root, rel)
-        return originals[rel]
-
-    plan = {}
-    records = {}
+        return tx.read(_path(root, rel))
 
     def add(rel, data, kind="owned", detail=None):
+        if rel in records:
+            return
         old = read(rel)
-        prev = previous["files"].get(rel) if previous else None
+        prev = prev_files.get(rel)
         changed = prev and old is not None and _hash(old) != prev["sha256"]
-        if changed:
-            if not overwrite:
-                raise ValueError(
-                    "受管文件有改动，请确认后用 --overwrite 备份并覆盖 · " + rel
-                )
-            drift[rel] = old.hex()
-        if old is not None and not prev and kind == "owned" and old != data:
-            raise ValueError("同名文件不属于本工具，已保留 · " + rel)
-        if kind == "owned" and old == data and not prev:
-            return  # Pre-existing identical file remains user-owned.
         original = (
             prev.get("original") if prev else (old.hex() if old is not None else None)
         )
-        if changed and kind == "owned" and not rel.startswith(".java-warden/"):
-            original = old.hex()
-        elif changed and kind == "block":
-            block = prev["detail"]
-            if block.encode() in old:
-                original = old.replace(block.encode(), b"", 1).hex()
-            elif BEGIN.encode() in old:
-                raise ValueError("自有指令块也被编辑，请保留用户文本并先核对 · " + rel)
+        if changed:
+            if not overwrite and kind != "hooks":
+                raise ValueError(
+                    "受管文件有改动，请确认后用 --overwrite 备份并覆盖 · " + rel
+                )
+            if kind == "hooks":
+                original = _strip_hooks(old, prev["detail"]).hex()
             else:
-                original = old.hex()
-        elif changed and kind == "hooks":
-            original = _strip_hooks(old, prev["detail"]).hex()
+                drift[rel] = old.hex()
+                if kind == "block":
+                    block = prev["detail"].encode()
+                    if block not in old and BEGIN.encode() in old:
+                        raise ValueError(
+                            "自有指令块也被编辑，请保留用户文本并先核对 · " + rel
+                        )
+                    original = old.replace(block, b"", 1).hex()
+                elif not rel.startswith("." + PRODUCT + "/"):
+                    original = old.hex()
+        if old is not None and not prev and kind == "owned":
+            if old != data:
+                raise ValueError("同名文件不属于本工具，已保留 · " + rel)
+            return
         records[rel] = {
             "kind": kind,
             "sha256": _hash(data),
             "original": original,
             "detail": detail,
         }
-        if old != data:
-            plan[rel] = data
+        tx.put(_path(root, rel), data)
 
     source = Path(__file__).resolve().parent
     skill = source / "SKILL.md"
-    if not skill.is_file():
-        raise ValueError("发行包缺少 SKILL.md")
-    if edition.PROTECTED:
-        add(".java-warden/.gitignore", b"*\n")
-    runtime = [
-        source / name
+    guide = (
+        "python" if os.name == "nt" else "python3"
+    ) + " .java-warden/runtime/warden.py"
+    if not skill.is_file() or not (source / "warden.py").is_file():
+        raise ValueError("发行包缺少 SKILL.md 或 warden.py")
+    content = skill.read_bytes()
+    if user:
+        import command
+
+        executable = [sys.executable, "-I", str(command.target())]
+        standalone = shlex.join(executable) if os.name != "nt" else "warden"
+        content = content.replace(
+            b"python3 .java-warden/runtime/warden.py", standalone.encode()
+        )
+    elif os.name == "nt":
+        content = content.replace(b"python3 ", b"python ")
+    if not user:
+        executable = ["python3", str(root / ".java-warden/runtime/warden.py")]
+        if edition.PROTECTED:
+            add(".java-warden/.gitignore", b"*\n")
+    if not user or edition.PROTECTED:
         for name in (
             "adapters.py",
+            "clients.py",
+            "opencode.js",
             "terminal.py",
             "command.py",
             "standards.py",
@@ -275,40 +447,141 @@ def install(
             "engine.py",
             "warden.py",
             "workspace.py",
-        )
-        if (source / name).is_file()
-    ] + [skill]
-    if not (source / "warden.py").is_file():
-        raise ValueError("发行包缺少 warden.py")
+            "SKILL.md",
+        ):
+            src = source / name
+            if src.is_symlink():
+                raise ValueError("运行时文件不能是符号链接")
+            if src.is_file():
+                add(
+                    ".java-warden/runtime/" + name,
+                    content if src == skill else src.read_bytes(),
+                )
+    if not user:
+        _instructions(selected, read, add, prev_files, guide)
+    for name in selected:
+        folder = hosts.skill_dir(name, user)
+        if folder:
+            add(folder + "/skills/java-warden/SKILL.md", content)
+        if name == "codex":
+            add(
+                ".agents/skills/java-warden/agents/openai.yaml",
+                'interface:\n  display_name: "Java 守望者"\n  short_description: "根据项目约定设计、编码，交付前自动检查、修复并复验"\n'.encode(),
+            )
+        if name not in active:
+            continue
+        rel = hosts.hook_file(name, user)
+        if name == "opencode":
+            add(rel, hosts.plugin(source, executable, user))
+            continue
+        raw = read(rel)
+        if name == "kimi":
+            old = (raw or b"").decode("utf-8")
+            if rel in prev_files:
+                old = old.replace(prev_files[rel]["detail"], "", 1)
+            try:
+                import tomllib
 
-    def skill_content():
-        data = skill.read_bytes()
-        return data.replace(b"python3 ", b"python ") if os.name == "nt" else data
+                settings = tomllib.loads(old)
+            except (ImportError, ValueError):
+                settings = {} if not old else None
+            if settings is None or not isinstance(settings.get("hooks", []), list):
+                active.remove(name)
+                info.setdefault("skipped_hooks", []).append(name)
+                continue
+            block = hosts.kimi_block(executable)
+            if block in old:
+                raise ValueError("Kimi 已有来源不明的同名钩子")
+            add(rel, (old + block).encode(), "block", block)
+            continue
+        if name == "copilot":
+            actions = hosts.groups(name, executable, user)
+            add(
+                rel,
+                _json({"version": 1, "hooks": {k: [v] for k, v in actions.items()}}),
+            )
+            continue
+        if rel in prev_files and raw:
+            raw = _strip_hooks(raw, prev_files[rel]["detail"])
+        try:
+            data = json.loads(raw if raw is not None else b"{}")
+        except ValueError as exc:
+            raise ValueError("钩子配置不是有效 JSON，请先检查 " + rel) from exc
+        if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
+            raise TypeError("钩子结构无效 · " + rel)
+        config = data.setdefault("hooks", {})
+        if (
+            config.get("enabled") is False
+            or data.get("disableAllHooks")
+            or (name == "zcode" and config.get("events") and not config.get("enabled"))
+        ):
+            active.remove(name)
+            info.setdefault("skipped_hooks", []).append(name)
+            continue
+        if name == "cursor" and data.setdefault("version", 1) != 1:
+            raise ValueError("不支持的 Cursor hooks 版本，已保留原文件")
+        if name == "zcode":
+            config["enabled"] = True
+            config = config.setdefault("events", {})
+        groups = hosts.groups(name, executable, user)
+        if not isinstance(config, dict):
+            raise TypeError("事件配置无效 · " + rel)
+        for event, group in groups.items():
+            entries = config.setdefault(event, [])
+            if not isinstance(entries, list):
+                raise TypeError("事件配置无效 · " + rel)
+            if group not in entries:
+                entries.append(group)
+        add(rel, _json(data), "hooks", groups)
+    for rel, record in prev_files.items():
+        if rel not in records and not _restore(tx, root, rel, record):
+            raise ValueError("无法安全移除已编辑的文件 · " + rel)
+    info["hooks"] = bool(active)
+    if preview:
+        preview(info)
+    manifest = {
+        "schema": 1,
+        "root": str(root),
+        "edition": hosts.EDITION,
+        "agents": selected,
+        "hooks": bool(active),
+        "hook_clients": active,
+        "files": records,
+    }
+    dest = manifest_path(root, user)
+    if (
+        previous
+        and not any(_path(root, r) in tx.after for r in records)
+        and previous.get("version_id")
+    ):
+        manifest["version_id"] = previous["version_id"]
+    else:
+        manifest["version_id"] = time.time_ns()
+    tx.put(dest, _json(manifest))
+    if drift:
+        backup = state_dir(root) / ("backup-" + str(time.time_ns()) + ".json")
+        tx.put(backup, _json(drift))
+        info["backup"] = str(backup)
+    all_files = set(records) | set(prev_files) | set((prior or {}).get("files", {}))
+    return {
+        **info,
+        "drift": list(drift),
+        "status": "planned" if dry_run else "installed",
+        "changed": sorted(rel for rel in all_files if _path(root, rel) in tx.after),
+        "local_manifest": dest in tx.after,
+    }
 
-    for src in runtime:
-        if src.is_symlink():
-            raise ValueError("运行时文件不能是符号链接")
-        add(
-            ".java-warden/runtime/" + src.name,
-            skill_content() if src == skill else src.read_bytes(),
-        )
-    invocation = shlex.join(["python3", str(root / ".java-warden/runtime/warden.py")])
-    guide = (
-        "python" if os.name == "nt" else "python3"
-    ) + " .java-warden/runtime/warden.py"
-    block = (
-        BEGIN
-        + "\nRead existing AGENTS.md project guidance before applying these instructions. Java development tasks use java-warden. For trusted projects, first read .java-warden/runtime/SKILL.md and choose the task focus for `"
-        + guide
-        + " plan` from the project root. For trusted builds, before replying run `"
-        + guide
-        + " verify --run` from the root. For untrusted projects do not execute project files, disclose missing checks. Repair issues within the task scope and re-run verification. "
-        "Report success only for the current verified snapshot. Preserve existing user changes.\n"
-        + END
+
+def _instructions(selected, read, add, prev_files, guide):
+    body = (
+        "For Java work, read existing project guidance and .java-warden/runtime/SKILL.md first. "
+        f"In trusted projects run `{guide} plan` and before delivery `{guide} verify --run` when builds are authorized. "
+        "Fix issues in scope and verify the final change. Never run untrusted project scripts. Report any missing checks."
     )
-    instructions = {"AGENTS.md"}
-    if "claude" in selected:
-        instructions.add("CLAUDE.md")
+    block = BEGIN + "\n" + body + "\n" + END
+    instructions = {"AGENTS.md"} | {
+        hosts.INSTRUCTIONS[n] for n in selected if n in hosts.INSTRUCTIONS
+    }
     for rel in sorted(instructions):
         old = (read(rel) or b"").decode("utf-8")
         if (
@@ -317,197 +590,35 @@ def install(
             or old.find(END) < old.find(BEGIN)
         ):
             raise ValueError("指令标记不完整 · " + rel)
-        if BEGIN in old and (not previous or rel not in previous["files"]):
+        if BEGIN in old and rel not in prev_files:
             raise ValueError("已有来源未知的指令块 · " + rel)
         if BEGIN in old:
-            a, b = old.index(BEGIN), old.index(END) + len(END)
-            text = old[:a] + block + old[b:]
+            text = old[: old.index(BEGIN)] + block + old[old.index(END) + len(END) :]
         else:
             text = old + ("\n\n" if old else "") + block + "\n"
         add(rel, text.encode(), "block", block)
     for name in selected:
-        rel = CLIENTS[name] + "/skills/java-warden/SKILL.md"
-        add(rel, skill_content())
-        if name == "codex":
-            add(
-                ".agents/skills/java-warden/agents/openai.yaml",
-                'interface:\n  display_name: "Java 守望者"\n  short_description: "根据项目约定设计、编码，交付前自动检查、修复并复验"\n'.encode(),
-            )
-        if not hooks or name not in ("codex", "claude"):
-            continue
-        rel = ".codex/hooks.json" if name == "codex" else ".claude/settings.local.json"
-        try:
-            data = json.loads((read(rel) or b"{}").decode())
-        except ValueError as exc:
-            raise ValueError("钩子配置不是有效 JSON，请先检查 " + rel) from exc
-        if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
-            raise TypeError("钩子结构无效 · " + rel)
-        if previous and rel in previous["files"] and read(rel):
-            data = json.loads(_strip_hooks(read(rel), previous["files"][rel]["detail"]))
-        groups = {}
-        for event, cli_event in [("SessionStart", "start"), ("Stop", "stop")]:
-            group = {
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": invocation
-                        + " hook --client "
-                        + name
-                        + " --event "
-                        + cli_event,
-                        "timeout": 30,
-                    }
-                ]
-            }
-            groups[event] = group
-            entries = data.setdefault("hooks", {}).setdefault(event, [])
-            if not isinstance(entries, list):
-                raise TypeError("事件配置无效 · " + rel)
-            if group not in entries:
-                entries.append(group)
-        add(
-            rel,
-            (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode(),
-            "hooks",
-            groups,
-        )
-    if previous and previous["hooks"] and not hooks:
-        for rel, record in previous["files"].items():
-            if record["kind"] != "hooks":
-                continue
-            raw = read(rel)
-            if raw is None:
-                continue
-            if _hash(raw) != record["sha256"]:
-                plan[rel] = _strip_hooks(raw, record["detail"])
-            else:
-                plan[rel] = (
-                    bytes.fromhex(record["original"])
-                    if record["original"] is not None
-                    else None
-                )
-    manifest = {"schema": 1, "agents": selected, "hooks": hooks, "files": records}
-    payload = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
-    if read(MANIFEST) != payload or plan:
-        plan[MANIFEST] = payload
-    if not dry_run:
-        before = originals
-        if drift:
-            backup = state_dir(root) / ("backup-" + str(time.time_ns()) + ".json")
-            _atomic(backup, json.dumps(drift).encode())
-            info["backup"] = str(backup)
-        applied = []
-        try:
-            for rel, data in plan.items():
-                if _read(root, rel) != before[rel]:
-                    raise ValueError("安装时文件被其他进程修改 · " + rel)
-                if data is None:
-                    _path(root, rel).unlink()
-                else:
-                    _atomic(_path(root, rel), data)
-                applied.append(rel)
-        except Exception:
-            for rel in reversed(applied):
-                path = _path(root, rel)
-                if _read(root, rel) == plan[rel]:
-                    if before[rel] is None:
-                        path.unlink()
-                    else:
-                        _atomic(path, before[rel])
-            raise
-    return {
-        **info,
-        "drift": list(drift),
-        "status": "planned" if dry_run else "installed",
-        "changed": [rel for rel in plan if rel != MANIFEST],
-        "local_manifest": MANIFEST in plan,
-        "limitations": (["钩子需要客户端加载，Codex 需要审核信任。"] if hooks else []),
-    }
+        if name in hosts.RULES:
+            prefix = "---\ntrigger: always_on\n---\n" if name == "windsurf" else ""
+            add(hosts.RULES[name] + PRODUCT + ".md", (prefix + body + "\n").encode())
 
 
-def _strip_hooks(raw, groups):
-    data = json.loads(raw)
-    config = data.get("hooks", {})
-    for event, group in groups.items():
-        entries = config.get(event, [])
-        if group in entries:
-            entries.remove(group)
-            if not entries:
-                config.pop(event, None)
-    return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode()
-
-
-def uninstall(root: Path):
-    root = _root(root)
-    m = _load(root)
-    if not m:
-        return {"status": "not-installed", "changed": [], "preserved": []}
-    changed, preserved = [], []
-    for rel, item in reversed(list(m["files"].items())):
-        raw = _read(root, rel)
-        if raw is None:
-            continue
-        replacement = (
-            bytes.fromhex(item["original"])
-            if item.get("original") is not None
-            else None
-        )
-        if _hash(raw) != item["sha256"]:
-            if item["kind"] == "block":
-                text = raw.decode("utf-8")
-                block = item["detail"]
-                if block not in text:
-                    preserved.append(rel)
-                    continue
-                replacement = text.replace(block, "", 1).encode()
-            elif item["kind"] == "hooks":
-                replacement = _strip_hooks(raw, item["detail"])
-            else:
-                preserved.append(rel)
-                continue
-        path = _path(root, rel)
-        if (
-            edition.PROTECTED
-            and rel == ".java-warden/.gitignore"
-            and any(x.startswith(".java-warden/") for x in preserved)
-        ):
-            preserved.append(rel)
-            continue
-        if replacement is None:
-            path.unlink()
-        else:
-            _atomic(path, replacement)
-        changed.append(rel)
-    if not preserved:
-        _path(root, MANIFEST).unlink()
-    else:
-        m["partial"] = True
-        m["files"] = {rel: m["files"][rel] for rel in preserved}
-        _atomic(
-            _path(root, MANIFEST),
-            (json.dumps(m, ensure_ascii=False, indent=2) + "\n").encode(),
-        )
-    return {
-        "status": "partial" if preserved else "uninstalled",
-        "changed": changed,
-        "preserved": preserved,
-    }
-
-
-def evidence_id(root):
-    path = _path(root, MANIFEST)
+def evidence_id(root, user=False):
+    path = manifest_path(Path.home().resolve(), True) if user else manifest_path(root)
+    if not path.exists():
+        path = manifest_path(Path.home().resolve(), True)
     if not path.exists():
         return ""
     return _hash(path.read_bytes() + str(path.stat().st_mtime_ns).encode())
 
 
-def hook_events(root, manifest):
+def hook_events(root, manifest, user=False):
     events = {}
     if not manifest.get("hooks"):
         return events
-    key = evidence_id(root)
+    key = evidence_id(root, user)
     for client in manifest["agents"]:
-        if client not in {"codex", "claude"}:
+        if client not in manifest.get("hook_clients", ("codex", "claude")):
             continue
         events[client] = {}
         path = state_dir(root) / ("observed-" + client + ".json")
@@ -522,9 +633,36 @@ def hook_events(root, manifest):
     return events
 
 
-def doctor(root: Path):
+def _matches(data, record):
+    if _hash(data) == record["sha256"]:
+        return True
+    if record["kind"] == "block":
+        return data.count(record["detail"].encode()) == 1
+    if record["kind"] != "hooks":
+        return False
+    try:
+        settings = json.loads(data)
+        hooks = settings["hooks"]
+        if settings.get("disableAllHooks") or hooks.get("enabled") is False:
+            return False
+        if any(
+            g.get("hooks", [{}])[0].get("type") == "process"
+            for g in record["detail"].values()
+        ):
+            if not hooks.get("enabled"):
+                return False
+            hooks = hooks["events"]
+        return all(
+            isinstance(hooks[event], list) and hooks[event].count(group) == 1
+            for event, group in record["detail"].items()
+        )
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def doctor(root: Path, user=False, project=None):
     root = _root(root)
-    m = _load(root)
+    m = _load(root, user)
     if not m:
         return {"status": "not-installed", "agents": []}
     files = []
@@ -536,15 +674,17 @@ def doctor(root: Path):
                 "status": "missing"
                 if data is None
                 else "unchanged"
-                if _hash(data) == record["sha256"]
+                if _matches(data, record)
                 else "modified",
             }
         )
     clean = not m.get("partial") and all(f["status"] == "unchanged" for f in files)
-    events = hook_events(root, m) if clean else {}
+    events = hook_events(project or root, m, user) if clean else {}
     return {
         "status": "installed" if clean else "attention",
         "hook_events": events,
+        "scope": "global" if user else "project",
+        "edition": hosts.EDITION,
         "agents": m["agents"],
         "files": files,
         "hooks_requested": m["hooks"],

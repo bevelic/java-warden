@@ -1,14 +1,34 @@
-# 03 · 五种客户端怎样做到一次接入
+# 03 · 桌面应用、命令行与 IDE 接入
 
 [项目](../README.md) · [无感交付](00-delivery.md) · [本地验收](04-validation.md)
 
-> 本篇描述目标设计与约束。已实现的命令、状态和限制见[试用版说明](../README.md)，实测范围见[验收记录](04-validation.md)。
+> 先用 `warden clients` 查看发现依据。`warden install --global` 接入当前用户。进入 Java 工程后运行 `warden doctor` 核对实际回调。
 
-## 调研结论
+## 应用与执行环境
 
-公共入口用 [Agent Skills 的 SKILL.md 格式](https://agentskills.io/specification)。加载技能、执行工具、在回复前要求继续，是三种分开的能力。某客户端能读一份 Skill，仍需验证它能否在无人提醒时做完自检。客户端变化快，适配承诺必须绑定到实测版本、运行方式与信任状态。
+检测到一个应用说明安装器找到了入口。能否读取技能、运行钩子、请求继续，取决于真正执行代码的 Agent。`warden clients --json` 逐项返回 `source`、`project` 和 `global`。同一客户端的桌面应用、CLI 和编辑器扩展共享配置时只写一份。
 
-本次调研查阅官方资料，并在当前机器通过 CLI 版本或帮助信息核对了 Codex CLI 0.179.0、Claude Code 2.1.326 和 OpenCode 2.6.7。当前 shell 没有找到 kimi 与 zcode 命令，macOS 检测到 ZCode 桌面应用。已在隔离工程写入五端入口并验证卸载。隔离工程中已观察 Codex 和 Claude Code 的启动、结束与补验回调，OpenCode 也实际发现 Skill。模型响应由本机测试服务提供，五端均未做真实模型自修复验收。下表是设计依据，不能当成实测兼容清单。
+| 使用位置 | 接入路径与行为 | 需要确认 |
+|---|---|---|
+| ChatGPT.app 中的本地 Codex、Codex App、Codex IDE | [用户 Skill](https://developers.openai.com/codex/skills/) 和 [Codex 钩子](https://developers.openai.com/codex/hooks/) | 在对应本机环境审核 `/hooks`。普通聊天和云端作业不读取这台机器的配置 |
+| Claude Desktop | [Code 页共享 Claude Code 配置](https://code.claude.com/docs/en/desktop#shared-configuration)。用户配置 `~/.claude/settings.json`，项目配置 `.claude/settings.local.json` | Chat、Cowork 与远端执行另有运行环境 |
+| OpenCode Desktop、CLI | [全局技能](https://opencode.ai/docs/skills/)与[服务端插件](https://opencode.ai/docs/plugins/)使用 `~/.config/opencode`。项目使用 `.opencode` | 2.6.7 已实测。`experimental.idle` 可能随版本变化，插件按能力注册。每个用户请求最多续做三次 |
+| VS Code、Copilot CLI | [VS Code Skill](https://code.visualstudio.com/docs/agent-customization/agent-skills) 和 [Copilot 钩子](https://docs.github.com/en/copilot/reference/hooks-configuration)。发现 Copilot 扩展或 CLI 后才为它配置事件 | 其他扩展按实际运行的 Codex 或 Claude 等接入。仅有编辑器时不启用 Copilot 钩子 |
+| Gemini CLI、Cursor | [Gemini AfterAgent](https://geminicli.com/docs/hooks/reference/) 返回 deny。[Cursor stop](https://cursor.com/docs/agent/hooks) 仅在正常完成时返回 followup_message | 仅适配明确的本地目录。取消、出错或达到续做上限不再要求补验 |
+| IntelliJ IDEA、Android Studio 等 | 项目模式 `--agents idea` 写入 `.aiassistant/rules/`。使用 [Junie](https://junie.jetbrains.com/docs/agent-skills.html) 可选 `--agents junie` | IDE 本身不负责执行 Skill。JetBrains AI Assistant 需插件支持项目规则 |
+| Kiro、[Zed](https://zed.dev/docs/ai/skills/)、[Antigravity](https://antigravity.google/docs/skills)、[Windsurf 与 Devin](https://docs.devin.ai/desktop/devin-local/customizations) | 原生或兼容 Skill 目录 | 依赖助手主动遵循指引，没有安装停止钩子 |
+| Cline、Roo Code | 项目级 `.cline/skills` 或 `.roo/rules` | 仅在项目模式接入 |
+
+支持通过常见命令、macOS Applications 目录、Windows 标准程序目录、Linux 桌面入口和 VS Code 系扩展目录识别。非标准客户端配置路径、远程容器、WSL 和自定义配置根目录需要在实际运行环境复核。`--agents` 可显式指定。Kimi 的用户钩子按 `[[hooks]]` 追加到 TOML，无法安全解析原文件时保留原状。默认不替用户开启被禁用的钩子。
+
+## 诊断
+
+- `installed` 表示受管内容可用。共享配置只比对本工具写入的项，调整主题、增加其他钩子不会使原事件失效。
+- `paired` 表示同一客户端会话已观察到启动与结束，`blocked` 表示曾发出过补验要求。`runtime_verified` 汇总配置中的所有自动钩子，不会用一端的结果代替其他端。
+- 在 Java 项目内，`doctor` 展示该项目记录。用户级安装在其他目录查看最近的完整回调。改动受管安装、切换版本后会重新收集证据。调用事件输入可以模拟，不能据此证明宿主身份、最终交付结果或真实模型修复能力。
+- 只读问题和文档变化不触发构建。检查钩子不执行项目脚本。用户取消、无授权、运行环境异常时可能无法自动阻止交付，Agent 应明确报告缺少的验证。
+
+## 主要编程客户端的协议依据
 
 **已做的发现实验。** 用隔离的临时用户目录、空 Git 工程和子模块，仅在工程根的 .agents/skills/java-warden 下写入最小测试说明。通过 [Codex App Server 的 skills/list](https://developers.openai.com/codex/app-server/) 强制重新发现。初始设置与临时工程显式信任两种条件下，根目录及子模块四次查询均返回一份 repo 范围、enabled 为 true 的 java-warden，解析错误为零。没有调用模型。这个结果仅证明本机此版本可以发现该目录，不能证明隐式触发、钩子已获信任或会完成修复。
 
@@ -18,9 +38,7 @@
 | Claude Code CLI | [项目指令](https://code.claude.com/docs/en/memory) 与 [`.claude/skills/java-warden/`](https://code.claude.com/docs/en/skills) | 检查现有 CLAUDE.md、个人覆盖与 AGENTS.md 的实际加载模式，避免新建文件使旧指令失效。[Hooks](https://code.claude.com/docs/en/hooks) 可在调用前拒绝 | Stop 支持 block，请求补做；区分 SubagentStop、终止和连续续做限制。禁用 Skill 或最小模式时重新探测 |
 | Kimi Code CLI | [分层指令](https://moonshotai.github.io/kimi-cli/en/customization/agents.html) 与 [`.kimi/skills/java-warden/`](https://moonshotai.github.io/kimi-cli/en/customization/skills.html) | 检测同名兼容目录和合并设置。[Hooks 仍为 Beta](https://moonshotai.github.io/kimi-cli/en/customization/hooks.html)，超时和崩溃可能放行 | Stop 仅可再触发一次。一次传回完整待修复清单，主流程负责剩余修复并复验 |
 | 智谱 ZCode 自研 Agent | [根 AGENTS.md](https://zcode.z.ai/cn/docs/agents) 与 [`.zcode/skills/java-warden/`](https://zcode.z.ai/cn/docs/skill) | 不依赖子目录指令、导入展开或持续同步 CLAUDE.md。[Hooks](https://zcode.z.ai/cn/docs/hooks) 需启用并信任；后台钩子不控制当前操作 | 文档记载可连续要求继续三次，自身出错可能放行。若 ZCode 使用其他执行后端，按实际后端另测 |
-| OpenCode | [AGENTS.md](https://opencode.ai/docs/instructions/) 与 [`.opencode/skills/java-warden/`](https://opencode.ai/docs/skills/) | 通过 [插件](https://opencode.ai/docs/plugins/) 和 [权限](https://opencode.ai/docs/permissions/)接入已有能力；按主版本匹配配置，避免复用不兼容的旧配置 | [服务端插件接口](https://opencode.ai/docs/build/plugins/server/)可扩展工具。[v2.6.6 的 idle 接口](https://github.com/anomalyco/opencode/blob/v2.6.6/packages/plugin/src/README.md#L126-L145)与[调用位置](https://github.com/anomalyco/opencode/blob/v2.6.6/packages/core/src/session/runner/llm.ts#L218)支持正常空闲前注入后续消息。已流出的回复不能撤回，本版仅用主动验收 |
-
-当前版本按显式选择、命令、应用和配置探测为每端写入技能，尚未实现跨端来源去重。长期目标如下。路径均相对项目根，目录内入口为 SKILL.md。表中路径是候选选择，安装器先查实际已加载来源。多客户端共用项目时优先复用已经有效的路径，禁止仅因兼容目录存在就安装多份同名 Skill。单仓库多模块的规则定位由本地工具独立完成。
+| OpenCode | [AGENTS.md](https://opencode.ai/docs/instructions/) 与 [`.opencode/skills/java-warden/`](https://opencode.ai/docs/skills/) | 通过 [插件](https://opencode.ai/docs/plugins/) 和 [权限](https://opencode.ai/docs/permissions/)接入已有能力；按主版本匹配配置，避免复用不兼容的旧配置 | [服务端插件接口](https://opencode.ai/docs/build/plugins/server/)可扩展工具。[v2.6.6 的 idle 接口](https://github.com/anomalyco/opencode/blob/v2.6.6/packages/plugin/src/README.md#L126-L145)与[调用位置](https://github.com/anomalyco/opencode/blob/v2.6.6/packages/core/src/session/runner/llm.ts#L218)支持正常空闲前注入后续消息。已流出的回复不能撤回。空闲插件可以发起后续复验 |
 
 ## 交给 Agent 的最短入口
 
@@ -43,7 +61,7 @@ description: 在 Java 项目的设计、实现、修复、测试和评审中应�
 
 [ACP 的 prompt turn](https://agentclientprotocol.com/protocol/v1/prompt-turn) 提供回合结束原因。`end_turn` 仅表示 Agent 完成了当前回合。若未来需要在展示前强制验证，可在明确选择的宿主中缓冲最终答复，收到结束事件后核对本地证据。取消、超时、权限拒绝直接结束。此方案改变用户的展示通道，暂不引入日常客户端。
 
-在本地试用版中，Codex 和 Claude 的启动事件登记会话初值。结束时仅检查工作区与本地记录，未启动过的会话、没有新代码变化、正在续做、已经请求过的相同快照均不重复拦截。若当前记录表明证据不足，Agent 应明确披露，避免无限要求重跑。钩子不会执行项目构建，也无法替代用户取消或宿主自身的权限判断。
+支持的会话启动事件登记工程代码改动的摘要。结束时仅检查工作区与本地记录，未启动过的会话、没有新代码变化、正在续做、已经请求过的相同快照均不重复拦截。若当前记录表明证据不足，Agent 应明确披露，避免无限要求重跑。钩子不会执行项目构建，也无法替代用户取消或宿主自身的权限判断。
 
 ## 一键安装的定义
 

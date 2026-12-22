@@ -2,7 +2,15 @@
 
 [首页](../README.md) · [内部版](fincone.md) · [规则目录](07-rules.md)
 
-## 先装命令，再选项目
+## 安装范围与版本
+
+- `warden install --global` 给当前用户接入所有已检测到的适用客户端。`warden install --global -i` 支持选择客户端、钩子和最终确认。`--no-hooks` 保留 Skill，`--dry-run` 只看计划。
+- `warden install --project . --hooks` 给一个可信项目添加指令和工具。该项目已经接入的客户端由项目配置接管，避免与用户钩子重复处理。`warden configure` 继续按工程保存策略。
+- `--fincone` 与 `--public` 二选一。使用同一个 `warden` 命令。安装内部版时先验码，切换到通用版无需访问码。普通 `plan`、`verify`、`rules` 和 `doctor` 不需要重新验码。
+- 切换会同时迁移同一状态目录下已有路径记录的接入，保留已接入客户端和钩子开关。工程无需按公司归属分类。若旧版仅留目录摘要，请在原位置用 `--project` 指定。旧接入无法安全移除时保留原状。不同版本的验证缓存、项目策略各自保存。
+- `warden uninstall --global` 移除用户接入。`warden uninstall` 只移除当前项目接入。最后可用 `warden uninstall --cli-only` 移除命令。用户接入存在时不能单独删除命令。
+
+## 只装命令，再选接入方式
 
 ```sh
 curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh | sh -s -- --cli-only
@@ -38,23 +46,19 @@ Windows 原生入口使用 `warden.cmd`，提供命令和 Skill。自动钩子�
 python3 warden/warden.py install --project /path/to/project --agents auto --hooks
 ```
 
-已有单文件包时将命令中的 `warden/warden.py` 换成该包路径即可，目标机无需克隆本仓库。用 `python3 tools/package.py` 可在本机生成 `local/java-warden.pyz`。源码入口只写项目文件和按项目隔离的本地状态。发行包还会安装用户命令，可用 `--no-cli` 跳过，不修改全局客户端配置或构建。建议先在试点工作树使用。
+已有单文件包时将命令中的 `warden/warden.py` 换成该包路径即可，目标机无需克隆本仓库。用 `python3 tools/package.py` 可在本机生成 `local/java-warden.pyz`。源码入口只写项目文件和按项目隔离的本地状态。发行包还会安装用户命令，可用 `--no-cli` 跳过，同版项目安装不修改全局客户端配置或构建。
 
-| 客户端 | 项目入口 | 当前交付前保障 |
-|---|---|---|
-| Codex | AGENTS.md 与 .agents/skills | 可选 SessionStart 和 Stop。隔离环境中实际发现中文名，仍须客户端信任项目和钩子 |
-| Claude Code | CLAUDE.md 与 .claude/skills | 可选 SessionStart 和 Stop。已在隔离项目观察真实客户端回调和续做请求 |
-| Kimi Code、ZCode、OpenCode | AGENTS.md 与各自的 .kimi、.zcode、.opencode 下的 skills | 通过指令主动执行，暂未安装原生结束钩子 |
+运行 `warden clients` 查看命令行、桌面应用和编辑器扩展的检测结果。`--agents auto` 也可改为 `--agents chatgpt,claude-desktop,opencode,idea`。别名会归并到同一客户端，桌面和命令行共用安装文件。参见[各端能力和适用条件](03-clients.md)。
 
-`auto` 根据 PATH、macOS 应用、安装记录及具体配置文件初选。可以明确指定 `--agents codex,claude,kimi,zcode,opencode` 或其中一部分。安装后开启新会话并按客户端提示确认信任。多端共享工程时还需核对兼容目录和同名技能的实际优先级。安装包不会代替用户信任项目。
+用户接入在新会话的工作目录向上查找 Maven、Gradle 文件和标准 Java 源码目录，遇到 Git 根或用户主目录停止。没有顶层构建文件的 Git 工程，还会检查根目录的 Java 文件和最多 128 个直接子项中的构建入口。深层独立模块请从模块目录打开。非 Java 目录不建立会话检查记录。钩子只读取工作区和已有证据，不执行项目构建。
 
 ## 一次小改动
 
 例如「订单价格上限也要包含等于上限的记录」。Agent 先查当前接口的省略语义和边界，补能区分 `<` 与 `<=` 的断言，验证受影响实现，再给出简短结果。它日常使用以下入口。用户无需逐项执行。
 
 ```sh
-python3 .java-warden/runtime/warden.py plan --focus query
-python3 .java-warden/runtime/warden.py verify --run
+warden plan --focus query
+warden verify --run
 ```
 
 - `plan` 按任务选取短提示。支持 architecture、java、build、api、query、database、logging、security、test、review、frontend。已有改动时也列出拟执行的测试。静态报告默认最多展示六条问题，`--json` 返回详情。

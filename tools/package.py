@@ -17,6 +17,8 @@ if not re.fullmatch(r"(dev|v[0-9]+\.[0-9]+\.[0-9]+)", version):
     raise ValueError("无效版本号")
 files = [
     "command.py",
+    "clients.py",
+    "opencode.js",
     "standards.py",
     "handbook.tsv",
     "terminal.py",

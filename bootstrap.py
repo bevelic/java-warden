@@ -19,6 +19,8 @@ URL = "https://github.com/bevelic/java-warden/releases/latest/download/"
 FILES = (
     "terminal.py",
     "command.py",
+    "clients.py",
+    "opencode.js",
     "standards.py",
     "handbook.tsv",
     "adapters.py",
@@ -124,6 +126,7 @@ def main():
         "uninstall",
         "doctor",
         "configure",
+        "clients",
         "rules",
         "plan",
         "verify",

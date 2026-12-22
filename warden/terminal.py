@@ -5,14 +5,10 @@ import shutil
 import sys
 
 VERSION = "dev"
-NAMES = {
-    "codex": "Codex",
-    "claude": "Claude Code",
-    "kimi": "Kimi",
-    "zcode": "ZCode",
-    "opencode": "OpenCode",
-}
-HOOKS = ("codex", "claude")
+import clients
+
+NAMES = clients.NAMES
+HOOKS = tuple(clients.HOOKS)
 MODE = {"general": "通用", "layered": "分层", "modular": "模块化"}
 
 
@@ -64,6 +60,8 @@ def intro():
     header("命令指南")
     print("  进入可信 Java 项目后，选择要执行的操作。\n")
     for cmd, desc in [
+        ("clients", "识别本机应用、编辑器和可用接入方式"),
+        ("install --global", "跨 Java 工程自动接入，默认启用钩子"),
         ("install -i", "交互选择客户端，确认后安装"),
         ("install --hooks", "自动接入，启用项目钩子"),
         ("install --fincone", "验码安装内部版"),
@@ -73,6 +71,7 @@ def intro():
         ("verify", "本地检查，不启动项目构建"),
         ("verify --run", "执行已授权的项目测试并核对报告"),
         ("configure --help", "设置项目策略和必测类"),
+        ("uninstall --global", "移除用户接入，保留命令"),
         ("uninstall", "卸载当前项目，保留 warden 命令"),
         ("--version", "查看版本"),
     ]:
@@ -80,25 +79,57 @@ def intro():
     print("\n  " + color("使用 warden install --help 查看安装选项。", "2") + "\n")
 
 
+def inventory(result):
+    header("客户端检测")
+    absent = []
+    for key, item in result.items():
+        if not item["detected"]:
+            absent.append(NAMES[key])
+            continue
+        line("ok", NAMES[key] + " · " + item["source"])
+        line(
+            "info",
+            ("全局 " + item["global"] + "   " if item["global"] != "仅项目规则" else "")
+            + "项目 "
+            + item["project"],
+        )
+    if absent:
+        line("skip", "未检测到 · " + "、".join(absent))
+    line(
+        "info",
+        "检测到宿主不代表插件已启用。仅支持本机代码会话，普通聊天不执行项目钩子。",
+    )
+    line("info", "运行 warden doctor --global 查看配置与实际触发记录。")
+
+
 def preflight(result):
     print("\n  " + color("客户端预检", "1"))
+    absent = []
+    user = result.get("scope") == "global"
     for key, why in result["detected"].items():
         if why == "未选择":
             continue
-        label = NAMES[key].ljust(12)
-        if result.get("cli_only") and why != "未检测到":
-            line("ok", label + "可用 · " + why)
+        if why == "未检测到":
+            absent.append(NAMES[key])
             continue
         if key not in result["agents"]:
-            line("skip", label + "未检测到，跳过")
+            line("skip", NAMES[key] + " · 仅支持项目规则，跳过全局安装")
             continue
-        features = "Skill + Hooks" if result["hooks"] and key in HOOKS else "Skill"
-        line("ok", label + features.ljust(16) + why)
-    print()
+        feature = clients.capabilities(key, user)
+        if key not in result.get("hook_clients", []):
+            feature = feature.replace(" + Hooks", "").replace(" + 插件", "")
+        line("ok", NAMES[key].ljust(16) + feature.ljust(20) + why)
+        if key in result.get("skipped_hooks", []):
+            line("warn", "保留原有设置，未启用该客户端钩子")
+    if absent:
+        line("skip", "未检测到，跳过 · " + "、".join(absent))
     if result.get("hook_warning"):
         line("warn", result["hook_warning"])
-    if result["upgrade"]:
-        line("info", "已有安装，将更新受管内容并保留项目设置")
+    if result.get("switch"):
+        line("info", "已检测到另一版本，预检通过后将自动替换")
+    elif result["upgrade"]:
+        line("info", "已有安装，将更新受管内容并保留用户设置")
+    print()
 
 
 def events(result):
@@ -117,18 +148,32 @@ def events(result):
         else:
             line("info", label + " · 已配置钩子，等待新会话触发")
         if client == "codex" and not info.get("paired"):
-            line("info", "请在 Codex 的 /hooks 中审核项目钩子")
+            line("info", "请在 Codex 的 /hooks 中审核钩子")
 
 
 def result(data, root, action):
     status = data["status"]
+    user = data.get("scope") == "global"
     if action != "install" and status != "cli-only":
         header(
             {"doctor": "安装诊断", "configure": "项目设置", "uninstall": "卸载"}.get(
                 action, "检查结果"
             ),
-            root,
+            None if user else root,
         )
+        if user:
+            line(
+                "info",
+                "用户全局接入 · "
+                + ("Fincone 内部版" if data.get("edition") == "fincone" else "通用版"),
+            )
+            if status in ("installed", "attention"):
+                line(
+                    "info",
+                    "当前 Java 工程 · " + data["active_project"]
+                    if data.get("active_project")
+                    else "当前目录未识别为 Java 工程，自动检查休眠",
+                )
     if data.get("cli"):
         cli = data["cli"]
         if cli.get("problem"):
@@ -148,16 +193,16 @@ def result(data, root, action):
         if action == "install" and not cli.get("problem") and not cli["preview"]:
             line(
                 "info",
-                "请进入目标项目，执行 warden install --hooks"
+                "使用 warden install --global 跨项目接入"
                 if not cli.get("not_in_path")
                 else "将上面的命令目录加入 PATH 后，再进入项目执行 warden install。",
             )
     elif status == "not-installed":
-        line("info", "当前项目尚未接入。请在项目根目录执行 warden install --hooks。")
+        line("info", "尚未接入。可执行 warden install --global 或在项目内安装。")
     elif status == "unavailable":
         line("warn", data["reason"])
     elif status == "planned":
-        line("info", f"仅预览 · 将变更 {len(data['changed'])} 个项目文件，未写入")
+        line("info", f"仅预览 · 将变更 {len(data['changed'])} 个文件，未写入")
         for file in data["changed"]:
             line("skip", file)
     elif status == "installed" and action == "install":
@@ -181,6 +226,10 @@ def result(data, root, action):
             else ("python" if os.name == "nt" else "python3")
             + " .java-warden/runtime/warden.py doctor"
         )
+        if user:
+            next_cmd = (
+                cli["path"] if cli.get("not_in_path") else "warden"
+            ) + " doctor --global"
         line(
             "info",
             "请打开新会话，结束后运行 " + next_cmd + " 查看记录。"
