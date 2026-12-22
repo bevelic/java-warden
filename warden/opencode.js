@@ -34,7 +34,7 @@ export default {
           try { done(JSON.parse(output)); } catch { done({}); }
         });
         child.stdin.on('error', () => {});
-        child.stdin.end(JSON.stringify({ session_id: sid, cwd, hook_event_name: event === 'start' ? 'SessionStart' : 'Stop' }));
+        child.stdin.end(JSON.stringify({ session_id: sid, cwd, stop_hook_active: (continuations.get(sid) || 0) > 0, hook_event_name: event === 'start' ? 'SessionStart' : 'Stop' }));
       });
     }
     await ctx.session.hook('prompt', (event) => {

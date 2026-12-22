@@ -47,10 +47,14 @@ def smoke(folder):
     assert dest.is_file() and not (home / "AGENTS.md").exists()
     assert run("rules", "BigDecimal")["handbook"]
     (project / "pom.xml").write_text("<project/>", encoding="utf-8")
-    clients = "codex,claude,zcode,kimi,opencode"
+    clients = (
+        "codex,claude,zcode,kimi,opencode,gemini,antigravity,cursor,copilot,kiro,"
+        "qwen,qoder,trae,trae-cli,droid,devin,kilo,codebuddy"
+    )
     flags = ["install", "--agents", clients, "--hooks"]
     data = run(*flags)
-    assert data["hooks"] == (os.name != "nt") and len(data["agents"]) == 5
+    assert data["hooks"] == (os.name != "nt") and len(data["agents"]) == 18
+    assert len(data["hook_clients"]) == (0 if os.name == "nt" else 17)
     assert run("doctor")["status"] == "installed"
     assert not run(*flags)["changed"]
     assert run("uninstall")["status"] == "uninstalled"

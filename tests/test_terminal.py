@@ -320,7 +320,7 @@ class TerminalIntegration(unittest.TestCase):
         self.assertFalse((outside / "bin/warden").exists())
 
     def test_skill_without_hooks(self):
-        data = self.jsoncli("install", "--agents", "kimi,kiro,zed", "--hooks")
+        data = self.jsoncli("install", "--agents", "kimi,junie,zed", "--hooks")
         self.assertFalse(data["hooks"])
         self.assertFalse(self.jsoncli("doctor")["hook_events"])
 
@@ -440,7 +440,7 @@ class TerminalIntegration(unittest.TestCase):
         ]
         data = self.jsoncli(*args)
         self.assertEqual(len(data["hook_clients"]), 6)
-        self.assertIn("[[hooks]]", (self.home / ".kimi/config.toml").read_text())
+        self.assertIn("[[hooks]]", (self.home / ".kimi-code/config.toml").read_text())
         config = json.loads((self.home / ".zcode/cli/config.json").read_text())
         self.assertTrue(config["hooks"]["enabled"])
         self.assertEqual(
@@ -486,7 +486,7 @@ class TerminalIntegration(unittest.TestCase):
         self.assertFalse(self.jsoncli(*args, "--no-hooks")["hooks"])
         for p in (
             ".zcode/cli/config.json",
-            ".kimi/config.toml",
+            ".kimi-code/config.toml",
             ".gemini/settings.json",
             ".copilot/hooks/java-warden.json",
             ".cursor/hooks.json",
@@ -505,15 +505,13 @@ class TerminalIntegration(unittest.TestCase):
                 if f == "edition.py":
                     content = content.replace(
                         b"PROTECTED = False", b"PROTECTED = True"
-                    ).replace(b".java-warden-fincone", b".java-warden")
+                    )
                 elif f == "__main__.py":
                     # Like the sealed installer, always put the public launcher on PATH.
                     content = content.replace(
                         b"sys._warden_archive=Path(sys.argv[0]).resolve()",
                         f"sys._warden_archive=Path({str(self.bundle)!r})".encode(),
                     )
-                elif f != "bootstrap.py":
-                    content = content.replace(b"java-warden", b"java-warden-fincone")
                 out.writestr(f, content)
         args = ("install", "--global", "--agents", "codex,claude")
         self.install()
@@ -523,25 +521,26 @@ class TerminalIntegration(unittest.TestCase):
         self.jsoncli(*args, "--dry-run", executable=bundle)
         self.assertTrue(pub.exists())
         self.assertFalse(alt.exists())
-        alt.parent.mkdir(parents=True)
-        alt.write_text("unmanaged")
+        conflict = self.home / ".java-warden/runtime/edition.py"
+        conflict.parent.mkdir(parents=True)
+        conflict.write_text("unmanaged")
         self.runcli(*args, executable=bundle, code=3)
         self.assertTrue(pub.exists())
-        self.assertEqual(alt.read_text(), "unmanaged")
-        alt.unlink()
+        self.assertEqual(conflict.read_text(), "unmanaged")
+        conflict.unlink()
         data = self.jsoncli(*args, executable=bundle)
         self.assertEqual(data["replaced"], "public")
-        self.assertFalse(pub.exists())
-        self.assertTrue(alt.is_file())
-        self.assertFalse((self.project / ".java-warden/runtime/warden.py").exists())
-        self.assertTrue((self.project / ".java-warden-fincone/.gitignore").exists())
+        self.assertTrue(pub.is_file())
+        self.assertFalse(alt.exists())
+        self.assertTrue((self.project / ".java-warden/runtime/warden.py").exists())
+        self.assertTrue((self.project / ".java-warden/.gitignore").exists())
         entry = self.home / ".local/bin/warden"
         for command in ("doctor", "plan", "rules"):
             self.assertEqual(
-                self.jsoncli(command, executable=entry)["edition"], "fincone"
+                self.jsoncli(command, executable=entry)["edition"], "internal"
             )
         data = self.jsoncli(*args, "--public", executable=entry)
-        self.assertEqual(data["replaced"], "fincone")
+        self.assertEqual(data["replaced"], "internal")
         self.assertTrue(pub.is_file())
         self.assertFalse(alt.exists())
         self.assertFalse(

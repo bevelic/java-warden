@@ -81,7 +81,7 @@ def locate(start, java_only=False):
             break
         if not java_only and any(
             (folder / n / "runtime/warden.py").is_file()
-            for n in (".java-warden", edition.OTHER_RUNTIME)
+            for n in (".java-warden", "." + adapters.OTHER)
         ):
             return folder
         if any(
@@ -125,13 +125,17 @@ def internal_project(root, args, user=False):
     """Use only a runtime with locally recorded hashes. Never import from the working tree."""
     if edition.PROTECTED:
         return None
-    if not user and not (root / edition.OTHER_RUNTIME / "runtime/warden.py").is_file():
-        return None
-    m = adapters._load(root, user, adapters.OTHER)
+    m = adapters._load(root, user)
+    product = adapters.PRODUCT
     if not m:
-        if user:
-            return None
-        raise ValueError("未找到内部版本机安装记录，请在可信项目内重新安装")
+        product = adapters.OTHER
+        m = adapters._load(root, user, product)
+    if not m:
+        if not user and (root / ("." + adapters.OTHER) / "runtime/warden.py").is_file():
+            raise ValueError("未找到旧版安装记录，请在可信项目内重新安装")
+        return None
+    if m.get("edition") not in ("internal", "fincone"):
+        return None
     records = m["files"]
     with tempfile.TemporaryDirectory(prefix="warden-dispatch-") as temp:
         folder = Path(temp)
@@ -139,6 +143,8 @@ def internal_project(root, args, user=False):
             "adapters.py",
             "clients.py",
             "opencode.js",
+            "delivery.py",
+            "kilo.js",
             "SKILL.md",
             "builds.py",
             "checks.py",
@@ -151,12 +157,14 @@ def internal_project(root, args, user=False):
             "standards.py",
             "handbook.tsv",
         ):
-            rel = edition.OTHER_RUNTIME + "/runtime/" + name
+            rel = "." + product + "/runtime/" + name
             if (
                 name
                 in (
                     "clients.py",
                     "opencode.js",
+                    "delivery.py",
+                    "kilo.js",
                     "SKILL.md",
                     "terminal.py",
                     "command.py",
@@ -192,7 +200,7 @@ def install_internal():
         entry = Path(temp) / "bootstrap.py"
         with zipfile.ZipFile(sys._warden_archive) as archive:
             entry.write_bytes(archive.read("bootstrap.py"))
-        args = [s for s in sys.argv[1:] if s != "--fincone"]
+        args = [s for s in sys.argv[1:] if s not in ("--internal", "--fincone")]
         return subprocess.run(
             [sys.executable, "-I", str(entry), *args], check=False
         ).returncode

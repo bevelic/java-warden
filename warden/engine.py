@@ -226,6 +226,17 @@ def verify(root, run=False, timeout=300, refresh=False, planning=False):
     if data.get("cached"):
         return data, 2 if data["gaps"] else 0
     if run or not plan or errors:
+        external = bool(plan and "missing" in plan) or any(
+            problem.startswith(
+                (
+                    "缺少构建工具",
+                    "工程包装器没有执行权限",
+                    "本地验证超时",
+                    "构建依赖无法解析",
+                )
+            )
+            for problem in data.get("evidence", {}).get("problems", [])
+        )
         save(
             root,
             "last.json",
@@ -233,6 +244,7 @@ def verify(root, run=False, timeout=300, refresh=False, planning=False):
                 "key": key,
                 "time": time.time(),
                 "tests": plan,
+                "external": external,
                 "decision": data["decision"],
                 "evidence": data.get("evidence", {}),
             },

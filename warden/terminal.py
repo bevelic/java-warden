@@ -27,7 +27,7 @@ def safe(value):
 
 
 def header(title, project=None):
-    name = "Java 守望者"
+    name = "java-warden · Java 守望者"
     print(
         "\n  "
         + color(name, "1;36")
@@ -64,7 +64,7 @@ def intro():
         ("install --global", "跨 Java 工程自动接入，默认启用钩子"),
         ("install -i", "交互选择客户端，确认后安装"),
         ("install --hooks", "自动接入，启用项目钩子"),
-        ("install --fincone", "验码安装内部版"),
+        ("install --internal", "验码安装内部版"),
         ("rules BigDecimal", "按关键字查规范与检查依据"),
         ("doctor", "查看安装状态与钩子触发记录"),
         ("plan --focus query", "按任务选择规范和测试范围"),
@@ -93,6 +93,8 @@ def inventory(result):
             + "项目 "
             + item["project"],
         )
+        if item.get("note"):
+            line("info", item["note"])
     if absent:
         line("skip", "未检测到 · " + "、".join(absent))
     line(
@@ -119,6 +121,8 @@ def preflight(result):
         if key not in result.get("hook_clients", []):
             feature = feature.replace(" + Hooks", "").replace(" + 插件", "")
         line("ok", NAMES[key].ljust(16) + feature.ljust(20) + why)
+        if key in clients.NOTES and key in result.get("hook_clients", []):
+            line("info", clients.NOTES[key])
         if key in result.get("skipped_hooks", []):
             line("warn", "保留原有设置，未启用该客户端钩子")
     if absent:
@@ -135,7 +139,8 @@ def preflight(result):
 def events(result):
     for client, info in result.get("hook_events", {}).items():
         found = [k for k in ("SessionStart", "Stop") if k in info]
-        label = NAMES[client]
+        level = result.get("levels", {}).get(client)
+        label = NAMES[client] + (f" · L{level}" if level is not None else "")
         if info.get("paired"):
             line(
                 "ok",
@@ -147,6 +152,28 @@ def events(result):
             line("warn", label + " · 已收到 " + "、".join(found) + "，尚未记录完整会话")
         else:
             line("info", label + " · 已配置钩子，等待新会话触发")
+        status = info.get("delivery")
+        verdicts = {
+            "pending": "正在等待本次任务结束",
+            "checked": "结束时的代码快照已有通过记录",
+            "unchanged": "没有新增待验代码",
+            "requested": "已请求补验，等待新的检查结果",
+            "unavailable": "构建条件不足，未通过验收",
+            "stalled": "未取得新证据，已停止重复请求",
+            "limit": "已到补验上限，验证仍未完成",
+            "observe": "终端只能记录，需主动复验",
+        }
+        if status in verdicts:
+            line(
+                "warn"
+                if status in ("unavailable", "stalled", "limit", "observe")
+                else "info",
+                "最近任务 · "
+                + verdicts[status]
+                + (" · " + info["snapshot"] if info.get("snapshot") else ""),
+            )
+        if client in clients.NOTES:
+            line("info", clients.NOTES[client])
         if client == "codex" and not info.get("paired"):
             line("info", "请在 Codex 的 /hooks 中审核钩子")
 
@@ -165,7 +192,7 @@ def result(data, root, action):
             line(
                 "info",
                 "用户全局接入 · "
-                + ("Fincone 内部版" if data.get("edition") == "fincone" else "通用版"),
+                + ("内部版" if data.get("edition") == "internal" else "通用版"),
             )
             if status in ("installed", "attention"):
                 line(
@@ -253,6 +280,20 @@ def result(data, root, action):
         if not data.get("hooks_requested"):
             line("skip", "当前没有配置结束钩子")
         events(data)
+        if data.get("levels"):
+            line(
+                "info",
+                "L1 已接入  L2 有本次检查记录  L3 已观察到续做  L4 续做后当前快照通过",
+            )
+        if data.get("verification") in ("expired", "incomplete", "repair"):
+            line(
+                "warn",
+                {
+                    "expired": "验证记录已过期或代码有变化",
+                    "incomplete": "缺少有效验证证据",
+                    "repair": "仍有待修复项",
+                }[data["verification"]],
+            )
     elif status in {"uninstalled", "partial"}:
         line(
             "ok" if status == "uninstalled" else "warn",

@@ -8,9 +8,10 @@ import shutil
 import sys
 from pathlib import Path
 
+import edition
+
 PRODUCT = "java-warden"
-PUBLIC = PRODUCT.removesuffix("-fincone")
-EDITION = "fincone" if PRODUCT != PUBLIC else "public"
+EDITION = "internal" if edition.PROTECTED else "public"
 
 # Display label, executable names, desktop application names, project and user skill directories.
 SPECS = {
@@ -22,7 +23,7 @@ SPECS = {
         ".claude",
         ".claude",
     ),
-    "kimi": ("Kimi CLI", "kimi", (), ".kimi", ".kimi"),
+    "kimi": ("Kimi Code CLI", "kimi kimi-code", (), ".kimi-code", ".kimi-code"),
     "zcode": ("ZCode", "zcode", ("ZCode",), ".zcode", ".zcode"),
     "opencode": (
         "OpenCode",
@@ -32,7 +33,13 @@ SPECS = {
         ".config/opencode",
     ),
     "gemini": ("Gemini CLI", "gemini", (), ".gemini", ".gemini"),
-    "cursor": ("Cursor", "cursor cursor-agent", ("Cursor",), ".cursor", ".cursor"),
+    "cursor": (
+        "Cursor / Grok Build",
+        "cursor cursor-agent",
+        ("Cursor", "Grok Build"),
+        ".cursor",
+        ".cursor",
+    ),
     "windsurf": (
         "Windsurf",
         "windsurf",
@@ -68,11 +75,27 @@ SPECS = {
     "kiro": ("Kiro", "kiro kiro-cli", ("Kiro",), ".kiro", ".kiro"),
     "antigravity": (
         "Antigravity",
-        "antigravity",
-        ("Antigravity",),
+        "antigravity agy",
+        ("Antigravity", "Antigravity IDE"),
         ".agents",
         ".gemini/config",
     ),
+    "grok": ("Grok Build Terminal", "grok", (), ".grok", ".grok"),
+    "droid": ("Factory Droid", "droid", (), ".factory", ".factory"),
+    "trae": ("TRAE IDE", "trae", ("Trae", "TRAE"), ".trae", ".trae"),
+    "trae-cn": ("TRAE CN", "trae-cn", ("Trae CN", "TRAE CN"), ".trae", ".trae-cn"),
+    "trae-cli": ("TraeCode CLI 2", "trae-cli traecli", (), ".trae", ".trae"),
+    "qoder": ("Qoder CLI", "qodercli", (), ".qoder", ".qoder"),
+    "qoder-cn": ("Qoder CN CLI", "qodercn", (), ".qoder", ".qoder-cn"),
+    "qwen": ("Qwen Code", "qwen", (), ".qwen", ".qwen"),
+    "codebuddy": (
+        "WorkBuddy / CodeBuddy Code",
+        "codebuddy cbc",
+        (),
+        ".codebuddy",
+        ".codebuddy",
+    ),
+    "kilo": ("Kilo Code", "kilo", (), ".kilo", ".config/kilo"),
     "cline": ("Cline", "cline", (), ".cline", ""),
     "roo": ("Roo Code", "", (), "", ""),
     "zed": ("Zed", "zed", ("Zed",), ".agents", ".agents"),
@@ -97,8 +120,32 @@ ALIASES = {
     "code": "vscode",
     "github-copilot": "copilot",
     "gemini-cli": "gemini",
+    "grok-build": "cursor",
+    "cursor-agent": "cursor",
+    "grok-cli": "grok",
+    "factory": "droid",
+    "factory-droid": "droid",
+    "agy": "antigravity",
+    "kiro-cli": "kiro",
+    "devin-local": "devin",
+    "trae-ide": "trae",
+    "traecli": "trae-cli",
+    "traecode": "trae-cli",
+    "traecode-cli": "trae-cli",
+    "qodercli": "qoder",
+    "qodercn": "qoder-cn",
+    "qoder-cli": "qoder",
+    "qwen-code": "qwen",
+    "workbuddy": "codebuddy",
+    "workbuddy-code": "codebuddy",
+    "codebuddy-code": "codebuddy",
+    "cbc": "codebuddy",
+    "kilo-code": "kilo",
+    "kimi-cli": "kimi",
+    "kimi-code": "kimi",
 }
 EXTENSIONS = {
+    "kilocode.kilo-code": "kilo",
     "openai.chatgpt": "codex",
     "anthropic.claude-code": "claude",
     "github.copilot-chat": "copilot",
@@ -120,7 +167,7 @@ RULES = {
     "windsurf": ".windsurf/rules/",
 }
 HOOKS = {
-    "kimi": ("", ".kimi/config.toml"),
+    "kimi": ("", ".kimi-code/config.toml"),
     "cursor": (".cursor/hooks.json", ".cursor/hooks.json"),
     "copilot": (".github/hooks/", ".copilot/hooks/"),
     "codex": (".codex/hooks.json", ".codex/hooks.json"),
@@ -128,12 +175,54 @@ HOOKS = {
     "zcode": (".zcode/config.json", ".zcode/cli/config.json"),
     "gemini": (".gemini/settings.json", ".gemini/settings.json"),
     "opencode": (".opencode/plugins/", ".config/opencode/plugins/"),
+    "kilo": (".kilo/plugin/", ".config/kilo/plugin/"),
+    "droid": (".factory/hooks.json", ".factory/hooks.json"),
+    "devin": (".devin/hooks.v1.json", ".config/devin/config.json"),
+    "antigravity": (".agents/hooks.json", ".gemini/config/hooks.json"),
+    "kiro": (".kiro/hooks/", ".kiro/hooks/"),
+    "grok": (".grok/hooks/", ".grok/hooks/"),
+    "trae": (".trae/hooks.json", ".trae/hooks.json"),
+    "trae-cn": (".trae/hooks.json", ".trae-cn/hooks.json"),
+    "trae-cli": (".trae/cli/hooks.json", ".trae/cli/hooks.json"),
+    "qoder": (".qoder/settings.json", ".qoder/settings.json"),
+    "qoder-cn": (".qoder/settings.json", ".qoder-cn/settings.json"),
+    "qwen": (".qwen/settings.json", ".qwen/settings.json"),
+    "codebuddy": (".codebuddy/settings.json", ".codebuddy/settings.json"),
 }
 INSTRUCTIONS = {
     "claude": "CLAUDE.md",
     "gemini": "GEMINI.md",
     "copilot": ".github/copilot-instructions.md",
 }
+
+
+PLUGINS = {"opencode", "kilo"}
+# Two regional clients may use the same project configuration.
+REGIONAL = {"qoder-cn": "qoder", "trae-cn": "trae"}
+LIMITS = {"kimi": 1, "kiro": 1, "kilo": 1, "grok": 0}
+NOTES = {
+    "cursor": "Agents Window 自动跟进，终端需单独检测",
+    "grok": "终端仅记录检查状态，Stop 不支持强制续跑",
+    "kiro": "CLI V3、IDE 1.x · 实验反馈，IDE 仅项目钩子",
+    "kilo": "实验插件 · 常驻服务可追加补验，单次 run 可能提前退出",
+    "codebuddy": "v1.16+ · 实验钩子，需在 /hooks 审核",
+    "opencode": "2.x · 依赖 experimental.idle",
+    "kimi": "用户级钩子 · 最多补验一次，非交互模式可能不触发 Stop",
+    "trae-cli": "仅 2.x · 请审核新钩子",
+    "gemini": "兼容维护 · 新项目优先 Antigravity",
+}
+
+
+def mode(name):
+    if name not in HOOKS:
+        return "guidance"
+    return {
+        "grok": "observe",
+        "kilo": "post_idle",
+        "kiro": "feedback",
+        "cursor": "followup",
+        "opencode": "pre_idle",
+    }.get(name, "stop")
 
 
 def desktop(name):
@@ -246,9 +335,9 @@ def skill_dir(name, user):
 
 def hook_file(name, user, product=PRODUCT):
     rel = HOOKS[name][int(user)]
-    if name == "copilot":
+    if name in ("copilot", "grok", "kiro"):
         return rel + product + ".json"
-    return rel + product + ".js" if name == "opencode" else rel
+    return rel + product + ".js" if name in PLUGINS else rel
 
 
 def supported(user, name):
@@ -262,7 +351,7 @@ def capabilities(name, user):
     if not user and (name in RULES or name in INSTRUCTIONS):
         flags.append("指令")
     if name in HOOKS and hook_file(name, user) and os.name != "nt":
-        flags.append("插件" if name == "opencode" else "Hooks")
+        flags.append("插件" if name in PLUGINS else "Hooks")
     return " + ".join(flags)
 
 
@@ -272,6 +361,9 @@ def allowed(user, product):
         for n in SPECS
         if (d := skill_dir(n, user))
     }
+    paths.add(".kimi/skills/" + product + "/SKILL.md")
+    if user:
+        paths.add(".kimi/config.toml")
     paths.add(".agents/skills/" + product + "/agents/openai.yaml")
     if not user:
         paths.update(
@@ -282,12 +374,20 @@ def allowed(user, product):
     return paths
 
 
+def events(name):
+    return {
+        "copilot": ("sessionStart", "userPromptSubmitted", "agentStop"),
+        "cursor": ("sessionStart", "beforeSubmitPrompt", "stop"),
+        "gemini": ("SessionStart", "BeforeAgent", "AfterAgent"),
+        "antigravity": ("SessionStart", "PreInvocation", "Stop"),
+    }.get(name, ("SessionStart", "UserPromptSubmit", "Stop"))
+
+
 def groups(name, command, user):
     result = {}
-    for event, phase in (
-        ("SessionStart", "start"),
-        ("AfterAgent" if name == "gemini" else "Stop", "stop"),
-    ):
+    for phase, event in zip(("start", "prompt", "stop"), events(name)):
+        if not event:
+            continue
         args = [
             *command,
             "hook",
@@ -298,13 +398,13 @@ def groups(name, command, user):
             phase,
         ]
         if name == "cursor":
-            result[event[0].lower() + event[1:]] = {
+            result[event] = {
                 "command": shlex.join(args),
                 "timeout": 30,
             }
             continue
         if name == "copilot":
-            result["sessionStart" if phase == "start" else "agentStop"] = {
+            result[event] = {
                 "type": "command",
                 "bash": shlex.join(args),
                 "timeoutSec": 30,
@@ -324,13 +424,23 @@ def groups(name, command, user):
                 "command": shlex.join(args),
                 "timeout": 30000 if name == "gemini" else 30,
             }
-        result[event] = {"hooks": [action]}
+        if name == "antigravity":
+            result[event] = action
+        elif name == "kiro":
+            result[event] = {
+                "name": PRODUCT + "-" + phase,
+                "trigger": event,
+                "action": {"type": "command", "command": shlex.join(args)},
+                "timeout": 30,
+            }
+        else:
+            result[event] = {"hooks": [action]}
     return result
 
 
-def plugin(source, command, user):
+def plugin(source, command, user, name="opencode"):
     return (
-        (source / "opencode.js")
+        (source / (name + ".js"))
         .read_text(encoding="utf-8")
         .replace("__WARDEN_SCOPE__", json.dumps(user))
         .replace("__WARDEN_ARGS__", json.dumps(command))
@@ -353,45 +463,117 @@ def kimi_block(command):
 
 
 def normalize(name, phase, payload):
+    """Keep only host metadata. Never pass prompt text, transcripts or tool output to the agent."""
     if not isinstance(payload, dict):
         return {}
-    event = "SessionStart" if phase == "start" else "Stop"
-    if name == "cursor":
-        if phase == "stop" and (
-            payload.get("status") != "completed" or payload.get("loop_count", 0) >= 3
+    p = payload
+    if name == "kimi" and p.get("agent_id", "main") != "main":
+        return {}
+    if (
+        p.get("agent_type") == "subagent"
+        or p.get("parent_session_id")
+        or p.get("is_subagent")
+    ):
+        return {}
+    sid = (
+        p.get("session_id")
+        or p.get("sessionId")
+        or p.get("conversationId")
+        or p.get("conversation_id")
+    )
+    if (
+        not isinstance(sid, str)
+        or not sid
+        or p.get("rootConversationId") not in (None, "", sid)
+    ):
+        return {}
+    if phase == "stop":
+        if (
+            p.get("cancelled")
+            or p.get("canceled")
+            or p.get("interrupted")
+            or p.get("error")
+            or p.get("finish_reason")
+            in ("cancelled", "error", "aborted", "length", "max_tokens")
+            or p.get("status")
+            in ("cancelled", "canceled", "error", "aborted", "failed", "interrupted")
+            or p.get("terminationReason")
+            not in (None, "NO_TOOL_CALL", "TERMINAL_STEP_TYPE")
+            or p.get("fullyIdle") is False
+            or p.get("background_tasks")
         ):
             return {}
-        roots = payload.get("workspace_roots", [])
-        if not payload.get("cwd") and isinstance(roots, list) and len(roots) == 1:
-            payload["cwd"] = roots[0]
-        payload["session_id"] = payload.get("conversation_id") or payload.get(
-            "session_id"
+        if name == "cursor" and (
+            p.get("status") != "completed" or p.get("loop_count", 0) >= 3
+        ):
+            return {}
+    if name == "antigravity" and phase == "prompt" and p.get("invocationNum") != 0:
+        return {}
+    cwd = p.get("cwd") or p.get("workspaceRoot") or p.get("working_directory")
+    roots = p.get("workspace_roots") or p.get("workspacePaths")
+    if not cwd and isinstance(roots, list) and len(roots) == 1:
+        cwd = roots[0]
+    if not cwd and name in ("devin", "kiro", "droid"):
+        cwd = str(Path.cwd())
+    actual = p.get("hook_event_name") or p.get("hookEventName")
+    expected = {"start": "SessionStart", "prompt": "UserPromptSubmit", "stop": "Stop"}[
+        phase
+    ]
+    native = events(name)[("start", "prompt", "stop").index(phase)]
+    if actual and actual not in (expected, native, expected[:1].lower() + expected[1:]):
+        return {}
+    payload = {
+        "session_id": sid,
+        "cwd": cwd,
+        "hook_event_name": expected
+        if actual or name in ("cursor", "copilot", "antigravity", "kiro", "devin")
+        else None,
+        "task_id": p.get("task_id")
+        or p.get("turn_id")
+        or p.get("prompt_id")
+        or p.get("generation_id"),
+        "stop_hook_active": bool(
+            p.get("stop_hook_active")
+            or p.get("continuationActive")
+            or p.get("loop_count")
+        ),
+    }
+    if name == "kimi":
+        # UserPromptSubmit.prompt_id and Stop.turn_id are different namespaces.
+        payload["task_id"] = None
+    if phase == "prompt":
+        payload["prompt"] = (
+            p.get("prompt") or p.get("lastUserInput") or p.get("userPrompt") or ""
         )
-        payload["hook_event_name"] = event
-    elif name == "copilot" and payload.get("sessionId"):
-        payload.update(session_id=payload["sessionId"], hook_event_name=event)
-    elif name == "gemini" and payload.get("hook_event_name") == "AfterAgent":
-        payload["hook_event_name"] = "Stop"
     return payload
 
 
 def respond(name, output):
     reason = output.get("reason") if output.get("decision") == "block" else None
     context = output.get("hookSpecificOutput", {}).get("additionalContext")
-    if name == "kimi":
-        if reason:
-            print(reason, file=sys.stderr)
-            return 2
+    if name in ("kimi", "qoder", "qoder-cn") and reason:
+        print(reason, file=sys.stderr)
+        return 2
+    if name in ("kimi", "kiro") and not reason:
         if context:
             print(context)
         return 0
     if name == "copilot" and context:
         output = {"additionalContext": context}
-    if name == "cursor" and output:
+    elif name == "cursor" and output:
         output = (
             {"followup_message": reason} if reason else {"additional_context": context}
         )
-    if name == "gemini" and reason:
-        output["decision"] = "deny"
+    elif name == "gemini" and reason:
+        output = {"decision": "deny", "reason": reason}
+    elif name == "codebuddy" and reason:
+        output = {"continue": False, "reason": reason}
+    elif name == "antigravity":
+        if context:
+            output = {"injectSteps": [{"systemMessage": {"systemMessage": context}}]}
+        elif reason:
+            output = {"decision": "continue", "reason": reason}
+    elif name == "grok":
+        return 0
     print(json.dumps(output, ensure_ascii=False))
     return 0

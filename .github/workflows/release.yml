@@ -43,25 +43,26 @@ jobs:
       - name: Check the shared runtime and distribution boundary
         run: |
           PYTHONPATH=warden python3 -m unittest discover -s tests -q
+          node tests/kilo.mjs
           sh -n install.sh
-          git ls-files --error-unmatch distribution/fincone.sealed
+          git ls-files --error-unmatch distribution/internal.sealed
           test -z "$(git ls-files local/)"
       - name: Build both editions twice and verify their checksums
         run: |
           python3 tools/package.py java-warden.pyz
-          python3 tools/package_fincone.py .
+          python3 tools/package_internal.py .
           python3 tools/package.py repeat/java-warden.pyz
-          python3 tools/package_fincone.py repeat
-          for pkg in java-warden.pyz java-warden-fincone.pyz; do
+          python3 tools/package_internal.py repeat
+          for pkg in java-warden.pyz java-warden-internal.pyz; do
             cmp "$pkg" "repeat/$pkg"
             python3 -I "$pkg" --help
           done
-          sha256sum java-warden.pyz java-warden-fincone.pyz bootstrap.py install.sh > SHA256SUMS
+          sha256sum java-warden.pyz java-warden-internal.pyz bootstrap.py install.sh > SHA256SUMS
           sha256sum --check SHA256SUMS
       - name: Publish a single release for both editions
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v0.1.${GITHUB_RUN_NUMBER}"
-          gh release create "$tag" java-warden.pyz java-warden-fincone.pyz install.sh bootstrap.py SHA256SUMS \
+          gh release create "$tag" java-warden.pyz java-warden-internal.pyz install.sh bootstrap.py SHA256SUMS \
             --target "$GITHUB_SHA" --title "Java Warden $tag" --notes-file distribution/RELEASE.md

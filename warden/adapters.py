@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -15,7 +16,7 @@ import edition
 CLIENTS = hosts.SPECS
 desktop = hosts.desktop
 PRODUCT = hosts.PRODUCT
-OTHER = edition.OTHER_RUNTIME.lstrip(".")
+OTHER = PRODUCT + "-fincone"  # Only used to remove a legacy installation.
 BEGIN = "<!-- java-warden:begin -->"
 END = "<!-- java-warden:end -->"
 MANIFEST = ".java-warden/install.json"
@@ -161,17 +162,37 @@ class Changes:
             raise
 
 
-def _strip_hooks(raw, groups):
+def _hook_entries(data, detail):
+    if "groups" in detail:
+        keys, groups = detail["path"], detail["groups"]
+    else:
+        # Manifests written before the per-client configuration paths.
+        groups, keys = detail, ["hooks"]
+        if any(
+            g.get("hooks", [{}])[0].get("type") == "process" for g in groups.values()
+        ):
+            keys.append("events")
+    config = data
+    for key in keys:
+        config = config.get(key, {})
+        if not isinstance(config, dict):
+            raise TypeError("钩子结构已变化，请先核对原配置")
+    return config, groups
+
+
+def _strip_hooks(raw, detail):
     data = json.loads(raw)
-    config = data.get("hooks", {})
-    if any(g.get("hooks", [{}])[0].get("type") == "process" for g in groups.values()):
-        config = config.get("events", {})
+    config, groups = _hook_entries(data, detail)
     for event, group in groups.items():
         entries = config.get(event, [])
+        if not isinstance(entries, list):
+            raise TypeError("钩子结构已变化，请检查 " + event)
         if group in entries:
             entries.remove(group)
             if not entries:
                 config.pop(event, None)
+    if not config and detail.get("path") == [PRODUCT]:
+        data.pop(PRODUCT, None)
     return _json(data)
 
 
@@ -263,6 +284,57 @@ def _registered(product):
         yield root, False
 
 
+def has_internal(user_only=False):
+    home = Path.home().resolve()
+    for product in (PRODUCT, OTHER):
+        scopes = [(home, True)] if user_only else _registered(product)
+        for root, user in scopes:
+            m = _load(root, user, product)
+            if m and m.get("edition") in ("internal", "fincone"):
+                return True
+    return False
+
+
+def _switches(root, user):
+    # Canonical installs share one name. A legacy namespace is removal-only.
+    previous = {}
+    for product in (PRODUCT, OTHER):
+        for place, scope in set(_registered(product)) | {(root, user)}:
+            m = _load(place, scope, product)
+            if not m:
+                continue
+            if (place, scope) in previous:
+                raise ValueError("两个版本的安装记录冲突 · " + str(place))
+            if product == OTHER or m.get("edition", "public") != hosts.EDITION:
+                if m.get("partial") or (product == OTHER and _load(place, scope)):
+                    raise ValueError("旧版清单存在冲突 · " + str(place))
+                previous[place, scope] = (product, m)
+    return previous
+
+
+def _protect_runtime(root):
+    # A public runtime can have been committed. .gitignore cannot hide tracked files.
+    if not any((p / ".git").exists() for p in (root, *root.parents)):
+        return
+    check = subprocess.run(
+        [
+            "git",
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "ls-files",
+            "--",
+            ".java-warden/runtime/edition.py",
+        ],
+        cwd=root,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    if check.returncode or check.stdout:
+        raise ValueError("无法确认内部规则不会被 Git 跟踪，请先核对项目或使用 --global")
+
+
 def install(
     root,
     agents="auto",
@@ -279,15 +351,13 @@ def install(
     if user and root != home or not user and root in (home, Path(root.anchor)):
         raise ValueError("不能将主目录或文件系统根目录当作项目，请使用 --global")
     tx = Changes()
-    other = set(_registered(OTHER))
-    if _load(root, user, OTHER):
-        other.add((root, user))
+    other = _switches(root, user)
     if (
         not user
-        and (root / edition.OTHER_RUNTIME / "runtime/warden.py").is_file()
+        and (root / ("." + OTHER) / "runtime/warden.py").is_file()
         and (root, user) not in other
     ):
-        raise ValueError("发现另一版本的文件但缺少本机安装记录，不会移除未知文件")
+        raise ValueError("旧运行时缺少本机记录，已保留未知文件")
     if (user or (home, True) in other) and not launcher:
         raise ValueError("全局接入需要发行包和 warden 命令")
     if launcher:
@@ -295,12 +365,9 @@ def install(
         tx.executable = path
         tx.put(path, content)
     old = {}
-    for place, scope in sorted(other):
-        m = _load(place, scope, OTHER)
-        if not m or m.get("partial") or _load(place, scope):
-            raise ValueError("旧版清单存在冲突 · " + str(place))
+    for (place, scope), (product, m) in sorted(other.items()):
         old[place, scope] = m
-        _remove(tx, place, scope, OTHER, m, True)
+        _remove(tx, place, scope, product, m, True)
     prior = old.pop((root, user), None)
     result = _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run)
     if result["status"] == "unavailable":
@@ -312,7 +379,11 @@ def install(
         if migrated["status"] == "unavailable":
             raise ValueError("无法迁移旧版客户端 · " + str(place))
     if other:
-        result["replaced"] = "public" if edition.PROTECTED else "fincone"
+        result["replaced"] = (
+            "public"
+            if next(iter(other.values()))[1].get("edition") == "public"
+            else "internal"
+        )
         result["migrated"] = [str(p) for p, _ in sorted(other)]
     if not dry_run:
         tx.commit()
@@ -320,7 +391,7 @@ def install(
 
 
 def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
-    previous = _load(root, user)
+    previous = None if prior else _load(root, user)
     if previous and previous.get("partial"):
         raise ValueError("上次卸载有冲突，请先检查 doctor 中保留的文件")
     existing = previous or prior
@@ -341,6 +412,10 @@ def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
         and requested
         and os.name != "nt"
     ]
+    if not user:
+        for regional, shared in hosts.REGIONAL.items():
+            if shared in active and regional in active:
+                active.remove(regional)
     info = {
         "agents": selected,
         "detected": clients,
@@ -431,12 +506,15 @@ def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
     if not user:
         executable = ["python3", str(root / ".java-warden/runtime/warden.py")]
         if edition.PROTECTED:
+            _protect_runtime(root)
             add(".java-warden/.gitignore", b"*\n")
     if not user or edition.PROTECTED:
         for name in (
             "adapters.py",
             "clients.py",
             "opencode.js",
+            "delivery.py",
+            "kilo.js",
             "terminal.py",
             "command.py",
             "standards.py",
@@ -471,8 +549,8 @@ def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
         if name not in active:
             continue
         rel = hosts.hook_file(name, user)
-        if name == "opencode":
-            add(rel, hosts.plugin(source, executable, user))
+        if name in hosts.PLUGINS:
+            add(rel, hosts.plugin(source, executable, user, name))
             continue
         raw = read(rel)
         if name == "kimi":
@@ -494,12 +572,14 @@ def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
                 raise ValueError("Kimi 已有来源不明的同名钩子")
             add(rel, (old + block).encode(), "block", block)
             continue
-        if name == "copilot":
-            actions = hosts.groups(name, executable, user)
-            add(
-                rel,
-                _json({"version": 1, "hooks": {k: [v] for k, v in actions.items()}}),
-            )
+        groups = hosts.groups(name, executable, user)
+        if name in ("copilot", "kiro", "grok"):
+            doc = {"hooks": {k: [v] for k, v in groups.items()}}
+            if name == "kiro":
+                doc = {"version": "v1", "hooks": list(groups.values())}
+            if name == "copilot":
+                doc["version"] = 1
+            add(rel, _json(doc))
             continue
         if rel in prev_files and raw:
             raw = _strip_hooks(raw, prev_files[rel]["detail"])
@@ -507,23 +587,43 @@ def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
             data = json.loads(raw if raw is not None else b"{}")
         except ValueError as exc:
             raise ValueError("钩子配置不是有效 JSON，请先检查 " + rel) from exc
-        if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
-            raise TypeError("钩子结构无效 · " + rel)
-        config = data.setdefault("hooks", {})
+        if not isinstance(data, dict):
+            raise TypeError("钩子配置需要 JSON 对象 · " + rel)
+        keys = ["hooks"]
+        if name == "droid" or (name == "devin" and not user):
+            keys = []
+        elif name == "antigravity":
+            keys = [PRODUCT]
+            if PRODUCT in data and rel not in prev_files:
+                raise ValueError("已有同名钩子，已保留 · " + rel)
+        config = data
+        for key in keys:
+            config = config.setdefault(key, {})
         if (
-            config.get("enabled") is False
+            config is False
             or data.get("disableAllHooks")
-            or (name == "zcode" and config.get("events") and not config.get("enabled"))
+            or data.get("disable_all_hooks")
+            or isinstance(config, dict)
+            and (
+                config.get("enabled") is False
+                or (
+                    name == "zcode"
+                    and config.get("events")
+                    and not config.get("enabled")
+                )
+            )
         ):
             active.remove(name)
             info.setdefault("skipped_hooks", []).append(name)
             continue
+        if not isinstance(config, dict):
+            raise TypeError("钩子结构无效 · " + rel)
         if name == "cursor" and data.setdefault("version", 1) != 1:
             raise ValueError("不支持的 Cursor hooks 版本，已保留原文件")
         if name == "zcode":
             config["enabled"] = True
+            keys.append("events")
             config = config.setdefault("events", {})
-        groups = hosts.groups(name, executable, user)
         if not isinstance(config, dict):
             raise TypeError("事件配置无效 · " + rel)
         for event, group in groups.items():
@@ -532,7 +632,7 @@ def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
                 raise TypeError("事件配置无效 · " + rel)
             if group not in entries:
                 entries.append(group)
-        add(rel, _json(data), "hooks", groups)
+        add(rel, _json(data), "hooks", {"path": keys, "groups": groups})
     for rel, record in prev_files.items():
         if rel not in records and not _restore(tx, root, rel, record):
             raise ValueError("无法安全移除已编辑的文件 · " + rel)
@@ -627,7 +727,18 @@ def hook_events(root, manifest, user=False):
             if observation.get("fingerprint") == key:
                 events[client] = {
                     k: observation[k]
-                    for k in ("SessionStart", "Stop", "paired", "blocked")
+                    for k in (
+                        "SessionStart",
+                        "UserPromptSubmit",
+                        "Stop",
+                        "paired",
+                        "blocked",
+                        "delivery",
+                        "requests",
+                        "snapshot",
+                        "progress",
+                        "continued",
+                    )
                     if k in observation
                 }
     return events
@@ -642,19 +753,16 @@ def _matches(data, record):
         return False
     try:
         settings = json.loads(data)
-        hooks = settings["hooks"]
+        hooks, groups = _hook_entries(settings, record["detail"])
         if settings.get("disableAllHooks") or hooks.get("enabled") is False:
             return False
-        if any(
-            g.get("hooks", [{}])[0].get("type") == "process"
-            for g in record["detail"].values()
-        ):
-            if not hooks.get("enabled"):
-                return False
-            hooks = hooks["events"]
+        if record["detail"].get("path") == ["hooks", "events"] and not settings[
+            "hooks"
+        ].get("enabled"):
+            return False
         return all(
             isinstance(hooks[event], list) and hooks[event].count(group) == 1
-            for event, group in record["detail"].items()
+            for event, group in groups.items()
         )
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
@@ -683,6 +791,7 @@ def doctor(root: Path, user=False, project=None):
     return {
         "status": "installed" if clean else "attention",
         "hook_events": events,
+        "modes": {n: hosts.mode(n) if n in events else "guidance" for n in m["agents"]},
         "scope": "global" if user else "project",
         "edition": hosts.EDITION,
         "agents": m["agents"],

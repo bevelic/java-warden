@@ -19,6 +19,8 @@ files = [
     "command.py",
     "clients.py",
     "opencode.js",
+    "delivery.py",
+    "kilo.js",
     "standards.py",
     "handbook.tsv",
     "terminal.py",

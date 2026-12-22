@@ -1,4 +1,4 @@
-"""Fincone distribution launcher. Credentials stay on this machine."""
+"""Internal distribution launcher. Credentials stay on this machine."""
 
 import base64
 import getpass
@@ -14,13 +14,15 @@ import warnings
 import zipfile
 from pathlib import Path
 
-NAME = "java-warden-fincone.pyz"
+NAME = "java-warden-internal.pyz"
 URL = "https://github.com/bevelic/java-warden/releases/latest/download/"
 FILES = (
     "terminal.py",
     "command.py",
     "clients.py",
     "opencode.js",
+    "delivery.py",
+    "kilo.js",
     "standards.py",
     "handbook.tsv",
     "adapters.py",
@@ -157,7 +159,7 @@ def main():
             return 0
         extension = unlock(secret, data, "install")
         del secret
-        with tempfile.TemporaryDirectory(prefix="fincone-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="java-warden-") as tmp:
             folder = Path(tmp)
             (folder / "edition.py").write_bytes(extension)
             (folder / "launcher.pyz").write_bytes(archive.read("launcher.pyz"))

@@ -64,9 +64,22 @@ def smoke(directory):
     (project / "pom.xml").write_text(POM)
     runtime = project / ".java-warden/runtime/warden.py"
 
-    def run(*args, status=0, hook=False):
+    def run(*args, status=0, hook=False, active=False):
         cmd = list(args) if hook else [sys.executable, *args, "--json"]
-        payload = json.dumps({"session_id": "test"}) if hook else ""
+        payload = (
+            json.dumps(
+                {
+                    "session_id": "test",
+                    "cwd": str(project),
+                    "hook_event_name": "SessionStart"
+                    if args[-1] == "start"
+                    else "Stop",
+                    "stop_hook_active": active,
+                }
+            )
+            if hook
+            else ""
+        )
         result = subprocess.run(
             cmd,
             input=payload,
@@ -123,11 +136,19 @@ def smoke(directory):
     require(passed["evidence"]["passed"] == 1, passed)
     require(run(runtime, "verify", "--run").get("cached"), "duplicate execution")
     for command in commands:
-        require(not run(*command, hook=True), "unexpected continuation")
+        require(not run(*command, hook=True, active=True), "unexpected continuation")
+    evidence = run(runtime, "doctor")
+    require(
+        evidence["levels"]["codex"] == evidence["levels"]["claude"] == 4,
+        evidence["hook_events"],
+    )
     main.write_text(BEFORE)
     require(
         run(runtime, "verify", status=2)["decision"] == "incomplete",
         "stale result reused",
+    )
+    require(
+        run(runtime, "doctor")["verification"] == "expired", "doctor kept stale proof"
     )
     require(run(bundle, "uninstall")["status"] == "uninstalled", "uninstall")
     require(

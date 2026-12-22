@@ -120,8 +120,10 @@ class Workflow(unittest.TestCase):
         self.assertEqual(warden.hook(self.root, "stop", "codex", event), {})
         self.add("Other.java", "class Other {}")
         self.assertEqual(
-            warden.hook(self.root, "stop", "codex", dict(event, stop_hook_active=True)),
-            {},
+            warden.hook(self.root, "stop", "codex", dict(event, stop_hook_active=True))[
+                "decision"
+            ],
+            "block",
         )
 
     def test_installed_run_from_child(self):

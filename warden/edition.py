@@ -2,7 +2,6 @@
 
 PROFILE = "general"
 PROTECTED = False
-OTHER_RUNTIME = ".java-warden-fincone"
 FOCUS = {}
 RULES = set()
 BLOCK = set()

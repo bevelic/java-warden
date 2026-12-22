@@ -20,11 +20,11 @@ files = next(
 tickets = re.findall(r'^TICKET = "([A-Za-z0-9+/=]+)"$', launcher, re.MULTILINE)
 if len(tickets) != 1 or len(base64.b64decode(tickets[0], validate=True)) != 76:
     raise ValueError("Missing sealed download metadata")
-sealed = (root / "distribution/fincone.sealed").read_bytes()
+sealed = (root / "distribution/internal.sealed").read_bytes()
 if len(sealed) < 1024 or b"def inspect(" in sealed or b"FOCUS =" in sealed:
     raise ValueError("Unexpected edition data")
 main = launcher.replace(tickets[0], "").encode()
-artifact = directory / "java-warden-fincone.pyz"
+artifact = directory / "java-warden-internal.pyz"
 with (
     zipfile.ZipFile(directory / "java-warden.pyz") as base,
     zipfile.ZipFile(artifact, "w") as package,
@@ -48,11 +48,5 @@ with (
     put("LICENSE", base.read("LICENSE"))
     put("NOTICE.md", (root / "distribution/NOTICE.md").read_bytes())
     for name in files:
-        text = (
-            base.read(name)
-            .decode()
-            .replace("java-warden", "java-warden-fincone")
-            .replace("Java 守望者", "Java 守望者 · Fincone")
-        )
-        put("core/" + name, text.encode())
+        put("core/" + name, base.read(name))
 print(artifact.name, hashlib.sha256(artifact.read_bytes()).hexdigest())

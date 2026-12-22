@@ -9,7 +9,7 @@
 ```sh
 PYTHONPATH=warden python3 -m unittest discover -s tests -q
 python3 tools/package.py
-python3 tools/package_fincone.py
+python3 tools/package_internal.py
 python3 tools/smoke_portable.py
 ```
 

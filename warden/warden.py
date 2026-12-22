@@ -5,7 +5,6 @@ import json
 import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -19,87 +18,9 @@ import engine
 import standards
 import terminal
 import workspace as ws
+from delivery import assess_delivery, hook
 
 HERE = Path(__file__).resolve().parent
-
-
-def hook(root, event, client, payload, user=False):
-    if root in (Path.home().resolve(), Path(root.anchor)):
-        return {}
-    output = _handle(root, event, client, payload)
-    # Only record lifecycle-shaped inputs. Hand-run protocol smoke tests omit these fields.
-    expected = "SessionStart" if event == "start" else "Stop"
-    if (
-        isinstance(payload, dict)
-        and payload.get("session_id")
-        and payload.get("hook_event_name") == expected
-        and isinstance(payload.get("cwd"), str)
-        and Path(payload["cwd"]).is_absolute()
-        and Path(payload["cwd"]).resolve().is_relative_to(root)
-    ):
-        path = "observed-" + client + ".json"
-        key = adapters.evidence_id(root, user)
-        sid = ws.identity([client, payload["session_id"]])
-        record = engine.load(root, path)
-        if record.get("fingerprint") != key:
-            record = {"fingerprint": key}
-        now = int(time.time())
-        if event == "start":
-            record.update({"SessionStart": now, "start_sid": sid})
-        else:
-            record["Stop"] = now
-            if record.get("start_sid") == sid:
-                record["paired"] = True
-                if output.get("decision") == "block":
-                    record["blocked"] = True
-        engine.save(root, path, record)
-        if user and record.get("paired") and event == "stop":
-            engine.save(Path.home().resolve(), path, record)
-    return output
-
-
-def _handle(root, event, client, payload):
-    """Never run repository builds, relay raw output or authorize anything from a hook."""
-    if not isinstance(payload, dict) or not payload.get("session_id"):
-        return {}
-    sid = ws.identity([client, payload["session_id"]])
-    filename = "session-" + sid + ".json"
-    key, _, files, _, _ = engine.snapshot(root)
-    # Ignore documentation churn and environment-only changes in a pre-dirtied worktree.
-    relevant = {f: v for f, v in files.items() if ws.kind(f) not in ("docs", "other")}
-    delta = ws.identity(relevant)
-    if event == "start":
-        engine.save(root, filename, {"initial": delta})
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Java 开发任务按项目 java-warden 指引执行。最终回复前自检、修复、复验；普通问答与只读任务不改代码。",
-            }
-        }
-    session = engine.load(root, filename)
-    if (
-        not session
-        or not files
-        or session.get("initial") == delta
-        or session.get("requested") == delta
-    ):
-        return {}
-    if payload.get("stop_hook_active") or payload.get("background_tasks"):
-        return {}
-    if not any(ws.kind(f) not in ("docs", "other") for f in files):
-        return {}
-    last = engine.load(root, "last.json")
-    valid = engine.recent(last, key)
-    if valid and last.get("decision") in ("checked", "incomplete"):
-        engine.save(root, filename, {"initial": delta})
-        return {}
-    session["requested"] = delta
-    engine.save(root, filename, session)
-    return {
-        "decision": "block",
-        "reason": "当前工作区有开发改动尚未验证或需要修复。仅在原任务范围内按 java-warden 指引运行验证、"
-        "修复本次缺陷并复验。已取消、只读、缺少授权或无法继续时停止并说明限制，不可声称通过。",
-    }
 
 
 class ChineseParser(argparse.ArgumentParser):
@@ -132,7 +53,10 @@ class ChineseParser(argparse.ArgumentParser):
 def parser():
     cli = ChineseParser(prog="warden", description="Java 守望者 · 本地项目检查")
     cli.add_argument(
-        "--version", "-V", action="version", version="Java 守望者 " + terminal.VERSION
+        "--version",
+        "-V",
+        action="version",
+        version="java-warden · Java 守望者 " + terminal.VERSION,
     )
 
     commands = cli.add_subparsers(dest="action", required=True)
@@ -194,7 +118,13 @@ def parser():
             )
             editions = p.add_mutually_exclusive_group()
             editions.add_argument(
-                "--fincone", action="store_true", help="验码切换到内部版"
+                "--internal", action="store_true", help="验码切换到内部版"
+            )
+            editions.add_argument(
+                "--fincone",
+                dest="internal",
+                action="store_true",
+                help=argparse.SUPPRESS,
             )
             editions.add_argument("--public", action="store_true", help="切换到通用版")
             p.add_argument(
@@ -244,7 +174,9 @@ def parser():
             )
             p.add_argument("--refresh", action="store_true", help="不复用已有结果")
         if name == "hook":
-            p.add_argument("--event", required=True, choices=("start", "stop"))
+            p.add_argument(
+                "--event", required=True, choices=("start", "prompt", "stop")
+            )
             p.add_argument("--client", required=True, choices=tuple(clients.HOOKS))
     return cli
 
@@ -262,7 +194,10 @@ def _global_hook(args, home, payload):
     if args.client not in enabled.get("hook_clients", []):
         return {}
     local = adapters._load(root) or {}
-    if args.client in local.get("agents", []):
+    if any(
+        clients.REGIONAL.get(n, n) == clients.REGIONAL.get(args.client, args.client)
+        for n in local.get("agents", [])
+    ):
         return {}
     return hook(root, args.event, args.client, payload, True)
 
@@ -395,6 +330,8 @@ def main():
             n: {
                 "detected": why != "未检测到",
                 "source": why,
+                "mode": clients.mode(n),
+                "note": clients.NOTES.get(n, ""),
                 "global": clients.capabilities(n, True),
                 "project": clients.capabilities(n, False),
             }
@@ -410,7 +347,7 @@ def main():
         and not user
         and not args.project
         and not args.cli_only
-        and (args.public or args.fincone or edition.PROTECTED)
+        and (args.public or args.internal or edition.PROTECTED)
         and any(
             adapters.manifest_path(home, True, p).exists()
             for p in (adapters.PRODUCT, adapters.OTHER)
@@ -421,17 +358,17 @@ def main():
     if args.action == "install":
         if args.public and edition.PROTECTED:
             raise ValueError("请使用 warden install --public 或通用版安装包")
-        if args.fincone and args.cli_only:
+        if args.internal and args.cli_only:
             raise ValueError("内部版需要接入客户端，请使用 --global 或 --project")
         if not edition.PROTECTED:
-            if args.fincone and not packaged:
-                raise ValueError("请使用 warden install --fincone 或内部版安装包")
-            if args.fincone or (
+            if args.internal and not packaged:
+                raise ValueError("请使用 warden install --internal 或内部版安装包")
+            if args.internal or (
                 packaged
                 and Path(sys._warden_archive) == command.target()
                 and not args.public
                 and not args.cli_only
-                and next(adapters._registered(adapters.OTHER), None)
+                and adapters.has_internal()
             ):
                 return command.install_internal()
         if edition.PROTECTED and not packaged:
@@ -484,7 +421,7 @@ def main():
                 return delegated
         if user or (
             args.action not in ("hook", "uninstall")
-            and adapters.manifest_path(home, True, adapters.OTHER).exists()
+            and adapters.has_internal(user_only=True)
         ):
             delegated = command.internal_project(home, sys.argv[1:], True)
             if delegated is not None:
@@ -513,7 +450,7 @@ def main():
                     {
                         "handbook": rows,
                         "other_rules": extra,
-                        "edition": "fincone" if edition.PROTECTED else "public",
+                        "edition": clients.EDITION,
                     },
                     ensure_ascii=False,
                 )
@@ -600,6 +537,7 @@ def main():
             return 0
         else:
             result = adapters.doctor(root)
+        assess_delivery(result, project if result.get("scope") == "global" else root)
         if result["status"] != "installed":
             code = 2
         if result.get("scope") != "global" or project:

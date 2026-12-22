@@ -20,7 +20,7 @@ class Distribution(unittest.TestCase):
     def test_single_core_and_sealed_extension(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d) / "java-warden.pyz"
-            for script, arg in [("package.py", str(base)), ("package_fincone.py", d)]:
+            for script, arg in [("package.py", str(base)), ("package_internal.py", d)]:
                 subprocess.run(
                     [sys.executable, str(ROOT / "tools" / script), arg],
                     capture_output=True,
@@ -34,17 +34,11 @@ class Distribution(unittest.TestCase):
                 self.assertNotIn("core/edition.py", internal.namelist())
                 self.assertEqual(
                     internal.read("payload.sealed"),
-                    (ROOT / "distribution/fincone.sealed").read_bytes(),
+                    (ROOT / "distribution/internal.sealed").read_bytes(),
                 )
                 self.assertEqual(internal.read("LICENSE"), public.read("LICENSE"))
                 for name in launcher.FILES:
-                    normalized = (
-                        internal.read("core/" + name)
-                        .decode()
-                        .replace("java-warden-fincone", "java-warden")
-                        .replace("Java 守望者 · Fincone", "Java 守望者")
-                    )
-                    self.assertEqual(normalized, public.read(name).decode())
+                    self.assertEqual(internal.read("core/" + name), public.read(name))
 
     def test_reject_before_network_or_writes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -85,7 +79,7 @@ class Distribution(unittest.TestCase):
             patch.dict(os.environ, {"XDG_STATE_HOME": d}),
         ):
             project = Path(d) / "project"
-            runtime = project / ".java-warden-fincone/runtime"
+            runtime = project / ".java-warden/runtime"
             runtime.mkdir(parents=True)
             (runtime / "warden.py").write_text("existing")
             with self.assertRaises(ValueError):

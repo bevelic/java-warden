@@ -64,6 +64,26 @@ def identity(data):
     return digest(json.dumps(data, sort_keys=True, ensure_ascii=True).encode())
 
 
+def _git_env():
+    # Some hosts scrub *_KEY_* without removing the corresponding Git env
+    # tuples. Git then refuses even read-only queries. Keep all intact pairs.
+    count = os.environ.get("GIT_CONFIG_COUNT", "")
+    if not count.isdecimal() or len(count) > 4:
+        return None
+    entries = [
+        (os.environ.get(f"GIT_CONFIG_KEY_{i}"), os.environ.get(f"GIT_CONFIG_VALUE_{i}"))
+        for i in range(int(count))
+    ]
+    valid = [pair for pair in entries if None not in pair]
+    if len(valid) == len(entries):
+        return None
+    env = os.environ.copy()
+    env["GIT_CONFIG_COUNT"] = str(len(valid))
+    for i, (k, v) in enumerate(valid):
+        env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = k, v
+    return env
+
+
 def git(root, *args, optional=False):
     result = subprocess.run(
         [
@@ -75,6 +95,7 @@ def git(root, *args, optional=False):
             str(root),
             *args,
         ],
+        env=_git_env(),
         capture_output=True,
         check=False,
         timeout=20,

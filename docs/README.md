@@ -1,6 +1,6 @@
 # Java Warden 文档
 
-[项目首页](../README.md) · [安装和命令](usage.md) · [Fincone 内部版](fincone.md) · [规则清单](07-rules.md)
+[项目首页](../README.md) · [安装和命令](usage.md) · [内部版](internal.md) · [规则清单](07-rules.md)
 
 | 想了解的问题 | 阅读入口 |
 |---|---|
