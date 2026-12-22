@@ -177,7 +177,7 @@ python3 tools/package.py
 python3 tools/package_fincone.py
 ```
 
-推送到 `main` 后，[GitHub Actions](.github/workflows/release.yml) 会在 Linux、macOS、Windows 检查真实命令，再测试共享核心，分别构建两个安装包并核对可重复性，最后在同一个 Release 发布两版和 SHA-256 清单。内部规则仅以密文参与构建。
+推送到 `main` 后，[GitHub Actions](.github/workflows/release.yml) 会在 Linux 和 Windows 检查真实命令，再测试共享核心，分别构建两个安装包并核对可重复性，最后在同一个 Release 发布两版和 SHA-256 清单。内部规则仅以密文参与构建。[macOS 兼容性任务](.github/workflows/macos.yml)独立运行，验证 Intel 环境中的安装和卸载。
 
 [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [设计文档](docs/README.md) · [技术选型](docs/06-decisions.md) · [Java 实验](research/probe/README.md)
 
