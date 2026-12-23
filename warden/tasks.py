@@ -47,7 +47,7 @@ def classify(text):
 
 
 def state_path(root, file):
-    directory = adapters.state_dir(root)
+    directory = adapters.runtime_dir(root)
     if (
         Path(file).name != file
         or directory.is_symlink()
@@ -60,6 +60,11 @@ def state_path(root, file):
 
 def load(root, file):
     p = state_path(root, file)
+    if file == "policy.json" and not p.exists():
+        # A first run may inherit common project choices; subsequent writes are local.
+        p = adapters.state_dir(root) / file
+        if p.is_symlink():
+            raise ValueError("配置文件不能是符号链接")
     if not p.exists():
         return {}
     try:
@@ -68,6 +73,13 @@ def load(root, file):
         return {}
     if not isinstance(value, dict):
         raise TypeError("状态文件格式错误")
+    if file == "policy.json":
+        # Older installations used one shared file. Never print or enforce
+        # extension IDs from that file with a different set of rules.
+        import checks
+
+        if set(value.get("block", ())) - checks.RULES:
+            return {"block": sorted(set(value["block"]) & checks.RULES)}
     return value
 
 
@@ -202,7 +214,7 @@ def overlaps(root, task, files):
     if not task or task["intent"] != "develop" or not files:
         return []
     conflicts = set()
-    for path in adapters.state_dir(root).glob("task-*.json"):
+    for path in adapters.runtime_dir(root).glob("task-*.json"):
         if path.stem == "task-" + task["id"] or path.is_symlink():
             continue
         other = load(root, path.name)
@@ -226,7 +238,7 @@ def purge(root, now):
         ("session-", LIFETIME),
         ("static-", LIFETIME * 7),
     ):
-        for p in adapters.state_dir(root).glob(prefix + "*.json"):
+        for p in adapters.runtime_dir(root).glob(prefix + "*.json"):
             try:
                 if not p.is_symlink() and now - p.stat().st_mtime > age:
                     p.unlink(missing_ok=True)

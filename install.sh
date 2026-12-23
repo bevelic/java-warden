@@ -15,7 +15,7 @@ fetch() {
 }
 case " $* " in
   *" --json "*) ;;
-  *) echo '› 正在下载并核对 Java 守望者发行包…' >&2 ;;
+  *) echo '› 正在下载 Java Warden…' >&2 ;;
 esac
 fetch java-warden.pyz
 fetch SHA256SUMS
@@ -26,6 +26,6 @@ directory = Path(sys.argv[1])
 asset = directory / "java-warden.pyz"
 entry = hashlib.sha256(asset.read_bytes()).hexdigest() + "  " + asset.name
 if entry not in (directory / "SHA256SUMS").read_text().splitlines():
-    sys.exit("发行包校验失败，请重新下载，未执行安装。")
+    sys.exit("安装包校验失败，请重新下载。")
 PYTHON
 python3 -I "$dir/java-warden.pyz" install "$@"

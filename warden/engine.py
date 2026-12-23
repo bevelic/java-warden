@@ -18,9 +18,9 @@ import workspace as ws
 from tasks import load, save
 
 PROFILES = {
-    "general": "沿用项目契约，核对输入、异常、日志及关键回归。",
-    "layered": "区分场景、领域读写、基础访问。确认单对象缺失语义与查询边界，禁止跨越持久层。",
-    "modular": "核对模块依赖、边界 DTO、枚举编码、映射和测试模块。写入区分省略、显式空和数据库默认值。",
+    "general": "检查输入、异常处理、日志和相关测试。",
+    "layered": "按项目分层访问数据，检查查询边界和记录不存在时的处理。",
+    "modular": "检查模块依赖、DTO、枚举和字段映射。写入时区分未传值、空值和数据库默认值。",
 }
 FOCUS = {
     "architecture": "只改承担该职责的层。先找同层用例、依赖方向、事务边界和对外类型，不给小改动增加空层。跨模块改动查编译消费者。",
@@ -304,18 +304,18 @@ def assess(root, snap, task=None):
         result["review"].append(registry.CONTRACTS[contract]["review"])
     if "frontend" in kinds:
         result["review"].append(
-            "前端仅静态提示，另核对工程 lint、类型与接口契约，不可据此宣称前端已验收"
+            "前端仅完成静态检查，请另行检查类型、接口和 lint 结果。"
         )
     if "other" in kinds:
         result["review"].append("含未覆盖文件，核实其影响")
     if kinds & {"java", "test"} and not errors:
-        result["review"].append("确认真实改动行为有对应断言，不以无关用例通过替代。")
+        result["review"].append("确认测试断言覆盖本次改动。")
     if "database" in kinds:
         result["review"].append("核对目标数据库、默认值、唯一范围与兼容窗口")
     if risky:
         result["review"].append("核对访问边界、拒绝路径、现有调用方与回归范围")
     if kinds == {"docs"}:
-        result["review"].append("仅文档，检查链接和示例，无需启动 JVM")
+        result["review"].append("仅文档改动，请检查链接和示例。")
     result["topics"] = sorted(kinds)
     result["review"] = list(dict.fromkeys(result["review"]))
     suites = set(policy.get("require", [])) | {v.split(".")[0] for v in mandatory}
@@ -431,7 +431,7 @@ def outcome(data, planning, stale=False):
     weakened = any(i["id"] in WEAKENED for i in data["issues"])
     evidence = data.get("evidence", {})
     if weakened:
-        data["gaps"].append("测试证明能力改变，请恢复原断言与测试范围或提供等效验证")
+        data["gaps"].append("测试断言或测试范围已更改，请确认仍覆盖原有行为。")
     if data.get("tests"):
         data["coverage"].append(
             {
@@ -482,14 +482,14 @@ def outcome(data, planning, stale=False):
             "plan",
             "not_applicable" if limited else "needs_work",
             "planned",
-            "按范围实施并核对最终证据。",
+            "完成修改后运行检查。",
         )
     elif errors:
         decision, verdict, reason, action = (
             "repair",
             "needs_work",
             "violation" if defects else "regression",
-            "修复首个违规或失败用例的根因，再复验。",
+            "修复后重新运行检查。",
         )
     elif data["gaps"]:
         decision, verdict = "incomplete", "blocked" if external else "needs_work"
@@ -501,11 +501,11 @@ def outcome(data, planning, stale=False):
             else "missing_proof"
         )
         action = (
-            "停止同因重试，说明未验范围。"
+            "解决上述问题后重试。"
             if external
-            else "恢复有效断言和测试选择。"
+            else "恢复测试范围和断言后重试。"
             if weakened
-            else "补齐缺失证据，只重跑相关验证。"
+            else "请重新运行相关测试。"
         )
     elif limited:
         decision, verdict, reason, action = (
@@ -527,7 +527,7 @@ def outcome(data, planning, stale=False):
             "checked",
             "ready",
             "verified",
-            "仅在已验证范围内交付。",
+            "已完成本次检查。",
         )
     if intent in tasks.READ_ONLY:
         verdict = "not_applicable"
@@ -604,7 +604,7 @@ def verify(
                     data["cached"] = True
                     proof_at = current["time"]
                 elif not run:
-                    data["gaps"].append("缺少当前构建证据，可信工程可执行 verify --run")
+                    data["gaps"].append("尚未运行当前版本的测试。确认项目可信后执行 warden verify --run")
                 else:
                     if key != snapshot(root, task["base"] if task else None)[0]:
                         data["gaps"].append("等待构建期间输入已改变")
@@ -690,5 +690,5 @@ def assess_staged(root, snap, planning):
         for k in data["topics"]
     ]
     if set(data["topics"]) - {"other", "docs"}:
-        data["gaps"].append("仅核对暂存区，未执行该版本的行为验证")
+        data["gaps"].append("仅检查暂存内容，尚未运行测试。")
     return data, outcome(data, planning, stale=snapshot(root)[0] != key)

@@ -252,7 +252,8 @@ class Workflow(unittest.TestCase):
         with patch.object(builds, "execute") as runner:
             result, _ = engine.verify(self.root, True)
             runner.assert_not_called()
-            self.assertIn("前端仅静态", result["review"][0])
+            for term in ("前端", "仅", "静态检查", "lint"):
+                self.assertIn(term, result["review"][0])
 
     def test_upgrade_preserves_user_text(self):
         adapters.install(self.root, "codex")

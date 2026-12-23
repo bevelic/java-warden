@@ -23,6 +23,7 @@ FILES = (
     "impact.py",
     "terminal.py",
     "command.py",
+    "updater.py",
     "clients.py",
     "opencode.js",
     "delivery.py",
@@ -59,11 +60,11 @@ def access():
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         try:
-            value = getpass.getpass("请输入访问码（不回显） ")
+            value = getpass.getpass("访问码（输入时不显示） ")
         except (getpass.GetPassWarning, EOFError, KeyboardInterrupt):
-            raise ValueError("未取得访问码，请在交互终端中执行") from None
+            raise ValueError("请在交互式终端输入访问码。") from None
     if not value:
-        raise ValueError("未输入访问码")
+        raise ValueError("访问码不能为空。")
     return value
 
 
@@ -87,7 +88,7 @@ def unlock(secret, blob, purpose):
         env=env,
     )
     if proc.returncode:
-        raise ValueError("访问码不正确或包不可用，请确认 Node.js 版本和安装包完整性")
+        raise ValueError("访问码错误或安装包已损坏。")
     return proc.stdout
 
 
@@ -117,31 +118,40 @@ def main():
     args = sys.argv[1:]
     online = bool(TICKET)
     if not args or args[0] in ("--help", "-h"):
-        print(
-            "下载并安装" if online else "本地安装",
-            "· install --project 项目目录 --agents auto --hooks",
-        )
-        if online:
-            print("只下载加密包 · download [输出路径]")
+        print("Java Warden  安装程序")
+        print("安装后，使用 warden --help 查看命令。")
         return 0
-    if args[0] == "download":
-        if not online or len(args) > 2:
-            raise ValueError("请用在线引导器执行 download [输出路径]")
-    elif args[0] not in {
-        "install",
-        "uninstall",
-        "doctor",
-        "configure",
-        "clients",
-        "rules",
-        "plan",
-        "verify",
-    }:
-        raise ValueError("请用 --help 查看使用方法")
+    action = args[0]
+    explicit = "--bundle" in args[1:]
+    if (
+        action not in ("install", "download")
+        or not explicit
+        or any(flag in args for flag in ("--dry-run", "--help", "-h"))
+    ):
+        # Offline archives are installers. Routine commands use the installed
+        # launcher, without opening the sealed payload or starting a downloader.
+        if action == "download":
+            raise ValueError("请使用安装说明中的完整下载命令。")
+        target = (
+            Path.home() / ".local/bin" / ("warden.cmd" if os.name == "nt" else "warden")
+        )
+        if target.is_symlink() or not target.is_file():
+            raise ValueError("未安装 Java Warden，请使用安装说明中的完整命令。")
+        with target.open("rb") as stream:
+            if b"warden:cli-v1" not in stream.read(128):
+                raise ValueError("未找到 Java Warden 命令。")
+        return subprocess.run(
+            [sys.executable, "-I", str(target), *args], check=False
+        ).returncode
+    args.remove("--bundle")
+    if "--public" in args or "--bundle" in args or "--cli-only" in args:
+        raise ValueError("安装参数冲突，请检查命令。")
+    if action == "download" and (not online or len(args) > 2):
+        raise ValueError("下载命令无效。")
     if not shutil.which("node"):
-        raise ValueError("此安装包需要 Node.js，请安装后再执行。")
+        raise ValueError("未找到 Node.js，请安装后重试。")
     if online and not shutil.which("curl"):
-        raise ValueError("在线安装需要 curl，也可下载加密包离线使用。")
+        raise ValueError("在线安装需要 curl。")
     secret = access()
     if online:
         expected = unlock(secret, base64.b64decode(TICKET), "download")
@@ -159,16 +169,21 @@ def main():
             path = Path(args[1] if len(args) > 1 else NAME)
             with path.open("xb") as dest:
                 dest.write(package)
-            print("已校验并保存加密安装包", path)
+            print("安装包已保存至", path)
             return 0
         extension = unlock(secret, data, "install")
         del secret
         with tempfile.TemporaryDirectory(prefix="java-warden-") as tmp:
             folder = Path(tmp)
             (folder / "edition.py").write_bytes(extension)
-            (folder / "launcher.pyz").write_bytes(archive.read("launcher.pyz"))
-            for name in FILES:
-                (folder / name).write_bytes(archive.read("core/" + name))
+            current = getattr(sys, "_warden_archive", None) if online else None
+            launcher = (
+                Path(current).read_bytes() if current else archive.read("launcher.pyz")
+            )
+            (folder / "launcher.pyz").write_bytes(launcher)
+            with zipfile.ZipFile(io.BytesIO(launcher)) as core:
+                for name in FILES:
+                    (folder / name).write_bytes(core.read(name))
             command = "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); sys._warden_archive=sys.path[0]+'/launcher.pyz'; runpy.run_path(sys.path[0]+'/warden.py',run_name='__main__')"
             return subprocess.run(
                 [sys.executable, "-I", "-c", command, tmp, *args], check=False

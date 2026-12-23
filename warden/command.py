@@ -2,15 +2,13 @@
 
 import hashlib
 import os
+import runpy
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 import adapters
-import components
-import edition
 
 MARKER = (
     b'@echo off\r\n@python -I -X utf8 "%~f0" %*\r\n@exit /b %ERRORLEVEL%\r\n@rem warden:cli-v1\r\n'
@@ -72,6 +70,30 @@ BUILD_FILES = (
     "settings.gradle.kts",
 )
 
+ALIASES = {"upgrade": "update", "status": "doctor", "check": "verify"}
+
+
+def arguments(argv):
+    """Normalize command words only. Never case-fold a path or a rule query."""
+    if not argv:
+        return []
+    args = list(argv)
+    prefix = []
+    while args and args[0] in ("--json", "--global", "-g"):
+        prefix.append(args.pop(0))
+    if not args:
+        return prefix
+    if args[0].lower() == "help" or args[0] in ("-h", "--help"):
+        if len(args) == 1:
+            return ["--help"]
+        args = [*args[1:], "--help"]
+    if len(args) == 1 and args[0].lower() in ("version", "-v", "--version"):
+        return ["--version"]
+    name = args[0].lower()
+    if len(args) == 2 and args[1].lower() == "help":
+        args[1] = "--help"
+    return [ALIASES.get(name, name), *prefix, *args[1:]]
+
 
 def locate(start, java_only=False):
     """Resolve one Java root, without walking an arbitrary directory tree."""
@@ -119,35 +141,65 @@ def launcher_data():
     return target(), raw if raw.startswith(MARKER) else MARKER + raw
 
 
-def bundle_runtime(root, args, user=False):
-    """Use only a runtime with locally recorded hashes. Never import from the working tree."""
-    if edition.PROTECTED:
-        return None
-    m = adapters._load(root, user)
-    if not m or m.get("edition") != "bundle":
-        return None
-    records = m["files"]
-    with tempfile.TemporaryDirectory(prefix="warden-dispatch-") as temp:
-        folder = Path(temp)
-        for name in components.RUNTIME:
-            rel = ".java-warden/runtime/" + name
-            data = adapters._read(root, rel)
-            if not data or hashlib.sha256(data).hexdigest() != records.get(rel, {}).get(
-                "sha256"
+def select_rules(folder):
+    """Use one installed extension with the launcher's own core, before imports.
+
+    A project file is never imported directly. Only the bytes matching its
+    user-owned installation record may enter the isolated package directory.
+    """
+    args = sys.argv[1:]
+    if (
+        not args
+        or args[0] in ("clients", "--version")
+        or any(f in args for f in ("-h", "--help"))
+        or (args[0] == "update" and not hasattr(sys, "_warden_update"))
+    ):
+        return
+    installing = args[0] == "install"
+    if installing and (
+        "--public" in args
+        or "--cli-only" in args
+        or ("--bundle" in args and "--dry-run" not in args)
+        or (Path(sys._warden_archive) != target() and "--dry-run" not in args)
+    ):
+        return
+    home = Path.home().resolve()
+    registered = adapters._load(home, True)
+    root = home
+    if (
+        not registered
+        and not {"--global", "-g"}.intersection(args)
+        and args[0] not in ("hook", "update")
+    ):
+        selected = next(
+            (a.partition("=")[2] for a in args if a.startswith("--project=")), None
+        )
+        if "--project" in args and args.index("--project") + 1 < len(args):
+            selected = args[args.index("--project") + 1]
+        root = Path(selected).resolve() if selected else locate(Path.cwd().resolve())
+        registered = adapters._load(root) if root and root != home else None
+    if (installing or args[0] == "update") and not registered:
+        # Project-only installation. Reuse its rules when adding another project.
+        for place, user in adapters._registered(adapters.PRODUCT):
+            record = adapters._load(place, user)
+            if (
+                record
+                and record.get("edition") == "bundle"
+                and not record.get("partial")
             ):
-                raise ValueError("运行时文件与本机安装记录不符，请核对 " + rel)
-            (folder / name).write_bytes(data)
-        return subprocess.run(
-            [
-                sys.executable,
-                "-E",
-                "-s",
-                str(folder / "warden.py"),
-                *args,
-                *([] if user or "--project" in args else ["--project", str(root)]),
-            ],
-            check=False,
-        ).returncode
+                root, registered = place, record
+                break
+    if not registered or registered.get("edition") != "bundle":
+        return
+    rel = ".java-warden/runtime/edition.py"
+    data = adapters._read(root, rel)
+    expected = registered["files"].get(rel, {}).get("sha256")
+    if not data or hashlib.sha256(data).hexdigest() != expected:
+        if args[0] in ("doctor", "uninstall"):
+            return
+        raise ValueError("本地安装文件缺失或已修改，请重新安装 Java Warden。")
+    (Path(folder) / "edition.py").write_bytes(data)
+    sys._warden_reusing = True
 
 
 def install_bundle():
@@ -157,7 +209,6 @@ def install_bundle():
         entry = Path(temp) / "bootstrap.py"
         with zipfile.ZipFile(sys._warden_archive) as archive:
             entry.write_bytes(archive.read("bootstrap.py"))
-        args = [s for s in sys.argv[1:] if s != "--bundle"]
-        return subprocess.run(
-            [sys.executable, "-I", str(entry), *args], check=False
-        ).returncode
+        # The embedded installer uses this launcher's core with the matching
+        # rules payload, even when the latest hosted archive has an older UI.
+        runpy.run_path(str(entry), run_name="__main__")

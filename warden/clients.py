@@ -8,10 +8,14 @@ import shutil
 import sys
 from pathlib import Path
 
-import edition
-
 PRODUCT = "java-warden"
-EDITION = "bundle" if edition.PROTECTED else "public"
+
+
+def edition_name():
+    import edition
+
+    return "bundle" if edition.PROTECTED else "public"
+
 
 # Display label, executable names, desktop application names, project and user skill directories.
 SPECS = {
@@ -201,14 +205,14 @@ PLUGINS = {"opencode", "kilo"}
 REGIONAL = {"qoder-cn": "qoder", "trae-cn": "trae"}
 LIMITS = {"kimi": 1, "kiro": 1, "kilo": 1, "grok": 0}
 NOTES = {
-    "cursor": "Agents Window 自动跟进，终端需单独检测",
+    "cursor": "Agents Window 支持继续检查，终端支持情况需单独确认",
     "grok": "终端仅记录检查状态，Stop 不支持强制续跑",
     "kiro": "CLI V3、IDE 1.x · 实验反馈，IDE 仅项目钩子",
-    "kilo": "实验插件 · 常驻服务可追加补验，单次 run 可能提前退出",
+    "kilo": "实验插件 · 支持常驻服务，单次 run 可能在检查前退出",
     "codebuddy": "v1.16+ · 实验钩子，需在 /hooks 审核",
     "opencode": "2.x · 依赖 experimental.idle",
-    "kimi": "用户级钩子 · 最多补验一次，非交互模式可能不触发 Stop",
-    "trae-cli": "仅 2.x · 请审核新钩子",
+    "kimi": "全局钩子 · 最多提示继续检查一次，非交互模式可能不触发 Stop",
+    "trae-cli": "需要 2.x，并审核新安装的钩子",
     "gemini": "兼容维护 · 新项目优先 Antigravity",
 }
 
@@ -281,9 +285,10 @@ def desktop(name):
 
 
 def discover(root, agents, previous, detect=desktop, which=shutil.which):
+    agents = agents.strip().lower().replace("，", ",")
     explicit = agents != "auto"
     wanted = (
-        {ALIASES.get(x, x) for x in (s.strip().lower() for s in agents.split(",")) if x}
+        {ALIASES.get(x, x) for x in (s.strip() for s in agents.split(",")) if x}
         if explicit
         else set()
     )

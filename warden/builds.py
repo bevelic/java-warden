@@ -281,7 +281,7 @@ def evaluate(paths, required, exit_code, root=None, origins=None):
     if exit_code:
         problems.append(f"构建退出码 {exit_code}")
     if not evidence["passed"] and not evidence["failed"]:
-        problems.append("没有本次运行成功的测试证据")
+        problems.append("本次没有通过的测试记录")
     if missing:
         problems.append("未证明执行 " + ", ".join(sorted(missing)[:5]))
     evidence["problems"] = list(dict.fromkeys(problems))
@@ -436,7 +436,7 @@ def _execute(root, plan, timeout, args, allow_retry):
             if "NO-SOURCE" in states:
                 result["problems"].append("目标任务没有可执行测试源")
             elif states & {"UP-TO-DATE", "FROM-CACHE"}:
-                result["problems"].append("构建工具复用了旧结果，未证明本次测试执行")
+                result["problems"].append("构建使用了缓存，测试未重新运行")
         if code:
             log.seek(0)
             # Only pass a small allow-listed diagnostic to the agent, never the build output.

@@ -29,6 +29,8 @@ curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/insta
 
 [审阅安装脚本](install.sh) · [下载单文件安装包](https://github.com/bevelic/java-warden/releases/latest/download/java-warden.pyz) · [发行文件与 SHA-256](https://github.com/bevelic/java-warden/releases/latest)
 
+安装后，输入 `warden` 打开菜单。输入 `warden help` 查看命令，或用 `warden help install` 查看单个命令的选项。
+
 1. 运行 `warden clients`，确认你使用的 Agent 已被发现。缺少的客户端会跳过，需要手动选择时运行 `warden install --global -i`。
 2. 按客户端提示审核钩子。使用 Codex 时，在 `/hooks` 中核对 Warden 的 `SessionStart`、`UserPromptSubmit` 和 `Stop`。审核后**新开一个本地代码会话**。
 3. 在可信 Java 工程里请 Agent 完成一次代码修改。回复后立即在同一工程执行 `warden doctor`，查看[实际触发和检查结果](#确认接入生效)。
@@ -401,10 +403,11 @@ warden configure --profile layered \
 <details>
 <summary><strong>如何更新、添加客户端或关闭自动补验</strong></summary>
 
-更新发行版本时重新执行[顶部安装命令](#快速安装)。重复运行已安装的本机命令用于修改接入设置。已有接入会保留，新客户端可按需添加。
+运行 `warden update` 查看新版本和更新范围，确认后安装。也可以用 `warden upgrade`。更新保留已选客户端、自动检查开关和项目规则。旧版若提示没有此命令，先重新执行[安装命令](#快速安装)。
 
 | 目的 | 命令 |
 |---|---|
+| 只查版本 | `warden update --check` |
 | 交互选择并预览 | `warden install --global -i` |
 | 仅移除一个客户端，先预览 | `warden uninstall --global --agents claude --dry-run` |
 | 用指定名单替换现有名单 | `warden install --global --agents codex,claude --replace-agents` |

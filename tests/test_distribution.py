@@ -44,7 +44,9 @@ class Distribution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "test.pyz"
             with (
-                patch.object(sys, "argv", ["bootstrap.py", "download", str(path)]),
+                patch.object(
+                    sys, "argv", ["bootstrap.py", "download", "--bundle", str(path)]
+                ),
                 patch.object(launcher, "access", return_value="invalid"),
                 patch.object(launcher, "unlock", side_effect=ValueError("rejected")),
                 patch.object(launcher, "download") as get,
@@ -61,7 +63,7 @@ class Distribution(unittest.TestCase):
         body = b.getvalue()
         sha = (hashlib.sha256(body).hexdigest() + "  " + launcher.NAME).encode()
         with (
-            patch.object(sys, "argv", ["bootstrap.py", "install"]),
+            patch.object(sys, "argv", ["bootstrap.py", "install", "--bundle"]),
             patch.object(launcher, "access", return_value="fixture"),
             patch.object(launcher, "unlock", return_value=b"other"),
             patch.object(launcher, "download", side_effect=[body, sha]),
@@ -70,6 +72,32 @@ class Distribution(unittest.TestCase):
             with self.assertRaises(ValueError):
                 launcher.main()
             runner.assert_not_called()
+
+    def test_installer_never_prompts_for_routine_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = (
+                Path(tmp)
+                / ".local/bin"
+                / ("warden.cmd" if os.name == "nt" else "warden")
+            )
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"#!/bin/sh\n# warden:cli-v1\n")
+            with (
+                patch.object(Path, "home", return_value=Path(tmp)),
+                patch.object(launcher, "access") as access,
+                patch.object(launcher, "download") as download,
+                patch.object(subprocess, "run") as runner,
+            ):
+                runner.return_value.returncode = 0
+                for args in (
+                    ["doctor"],
+                    ["install", "--global"],
+                    ["install", "--bundle", "--dry-run"],
+                ):
+                    with patch.object(sys, "argv", ["setup.pyz", *args]):
+                        self.assertEqual(launcher.main(), 0)
+                access.assert_not_called()
+                download.assert_not_called()
 
     def test_alternative_edition_refused(self):
         import adapters

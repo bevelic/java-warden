@@ -13,7 +13,6 @@ from pathlib import Path
 
 import clients as hosts
 import components
-import edition
 
 CLIENTS = hosts.SPECS
 desktop = hosts.desktop
@@ -26,7 +25,7 @@ MANIFEST = ".java-warden/install.json"
 def _root(root):
     root = Path(root).absolute()
     if root.is_symlink() or not root.is_dir():
-        raise ValueError("请选择存在且不是符号链接的项目目录")
+        raise ValueError("项目目录不存在或为符号链接，请指定实际目录")
     return root.resolve()
 
 
@@ -35,6 +34,18 @@ def state_dir(root, product=PRODUCT):
     if not base.is_absolute():
         raise ValueError("XDG_STATE_HOME 必须为绝对路径")
     return base / product / _hash(os.fsencode(root.resolve()))
+
+
+def runtime_dir(root):
+    """Only installation records are shared between sets of project rules."""
+    directory = state_dir(root)
+    if directory.parent.is_symlink() or directory.is_symlink():
+        raise ValueError("配置目录不能是符号链接")
+    if hosts.edition_name() != "public":
+        directory = directory / "extended"
+        if directory.is_symlink():
+            raise ValueError("配置目录不能是符号链接")
+    return directory
 
 
 def _path(root, rel):
@@ -47,9 +58,9 @@ def _path(root, rel):
     for part in rel.parts:
         path = path / part
         if path.is_symlink():
-            raise ValueError("受管路径包含符号链接 · " + str(rel))
+            raise ValueError("安装路径包含符号链接 · " + str(rel))
     if path.exists() and not path.is_file():
-        raise ValueError("需要普通文件 · " + str(rel))
+        raise ValueError("目标不是普通文件 · " + str(rel))
     return path
 
 
@@ -70,7 +81,7 @@ def _atomic(path, data):
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         if path.is_symlink():
-            raise ValueError("拒绝替换符号链接")
+            raise ValueError("目标为符号链接，未覆盖")
         if path.exists():
             os.chmod(temp, path.stat().st_mode & 0o777)
         os.replace(temp, path)
@@ -144,7 +155,7 @@ class Changes:
                     or (path.read_bytes() if path.exists() else None)
                     != self.before[path]
                 ):
-                    raise ValueError("安装期间文件发生变化 · " + str(path))
+                    raise ValueError("安装期间文件被修改，请重试 · " + str(path))
                 if data is None:
                     path.unlink()
                 else:
@@ -152,7 +163,7 @@ class Changes:
                 applied.append(path)
                 if path == self.executable:
                     path.chmod(0o700)
-        except Exception:
+        except (Exception, KeyboardInterrupt):
             for path in reversed(applied):
                 if (path.read_bytes() if path.exists() else None) == self.after[path]:
                     if self.before[path] is None:
@@ -176,7 +187,7 @@ def _hook_entries(data, detail):
     for key in keys:
         config = config.get(key, {})
         if not isinstance(config, dict):
-            raise TypeError("钩子结构已变化，请先核对原配置")
+            raise TypeError("钩子配置已变更，请检查原配置")
     return config, groups
 
 
@@ -232,7 +243,7 @@ def _remove(tx, root, user, product, m, switching=False):
             changed.append(rel)
     if preserved and switching:
         raise ValueError(
-            "旧版本受管文件已有改动，切换已取消 · " + str(root / preserved[0])
+            "原安装文件已修改，版本切换已取消 · " + str(root / preserved[0])
         )
     dest = manifest_path(root, user, product)
     if preserved:
@@ -261,7 +272,7 @@ def uninstall(root, user=False, dry_run=False):
     return result
 
 
-def _registered(product):
+def _registered(product, *, missing=None):
     # Local install records only. Do not search workspaces or infer project ownership.
     home = Path.home().resolve()
     base = state_dir(home, product).parent
@@ -277,31 +288,26 @@ def _registered(product):
             continue  # Legacy hash-only records can be migrated in the selected directory.
         root = Path(record["root"])
         if not root.is_dir():
+            if missing is not None:
+                missing.append(str(root))
             continue
         if (
             root.resolve() != root
             or manifest_path(root, False, product) != p
             or root in (home, Path(root.anchor))
         ):
-            raise ValueError("旧版本安装位置发生变化，请核对 " + str(root))
+            raise ValueError("原安装目录已变更，请检查 " + str(root))
         yield root, False
-
-
-def has_bundle(user_only=False):
-    scopes = [(Path.home().resolve(), True)] if user_only else _registered(PRODUCT)
-    return any(
-        (_load(root, user) or {}).get("edition") == "bundle" for root, user in scopes
-    )
 
 
 def _switches(root, user):
     previous = {}
     for place, scope in set(_registered(PRODUCT)) | {(root, user)}:
         m = _load(place, scope)
-        if not m or m.get("edition", "public") == hosts.EDITION:
+        if not m or m.get("edition", "public") == hosts.edition_name():
             continue
         if m.get("partial"):
-            raise ValueError("旧版清单存在冲突 · " + str(place))
+            raise ValueError("原安装记录存在冲突 · " + str(place))
         previous[place, scope] = m
     return previous
 
@@ -349,7 +355,7 @@ def install(
     tx = Changes()
     other = _switches(root, user)
     if (user or (home, True) in other) and not launcher:
-        raise ValueError("全局接入需要发行包和 warden 命令")
+        raise ValueError("全局安装请使用安装包或 warden 命令")
     if launcher:
         path, content = launcher
         tx.executable = path
@@ -379,13 +385,54 @@ def install(
             tx, place, scope, ",".join(m["agents"]), None, False, m, None, dry_run
         )
         if migrated["status"] == "unavailable":
-            raise ValueError("无法迁移旧版客户端 · " + str(place))
+            raise ValueError("无法更新原客户端配置 · " + str(place))
     if other:
         result["replaced"] = next(iter(other.values())).get("edition", "public")
         result["migrated"] = [str(p) for p, _ in sorted(other)]
     if not dry_run:
         tx.commit()
     return result
+
+
+def refresh(launcher, expected):
+    """Stage every registered installation before replacing the installed command."""
+    tx = Changes()
+    path, content = launcher
+    if _hash(tx.read(path) or b"") != expected["command"]:
+        raise ValueError("本机命令已更改，请重新运行 warden update。")
+    locations = sorted(_registered(PRODUCT))
+    if {str(r) for r, _ in locations} != set(expected["installs"]):
+        raise ValueError("安装目录已更改，请重新运行 warden update。")
+    for root, user in locations:
+        manifest = manifest_path(root, user)
+        if _hash(tx.read(manifest) or b"") != expected["installs"].get(str(root)):
+            raise ValueError("安装配置已更改，请重新运行 warden update。")
+        record = _load(root, user)
+        if not record or record.get("edition", "public") != hosts.edition_name():
+            raise ValueError("安装记录不一致，请检查 " + str(root))
+        try:
+            result = _stage(
+                tx,
+                root,
+                user,
+                ",".join(record["agents"]),
+                None,
+                False,
+                None,
+                None,
+                False,
+            )
+        except ValueError as exc:
+            raise ValueError(f"{root} · {exc}") from exc
+        if (
+            result["status"] != "installed"
+            or set(result["agents"]) != set(record["agents"])
+            or set(result["hook_clients"]) != set(record.get("hook_clients", []))
+        ):
+            raise ValueError("无法保留现有客户端设置，请检查 " + str(root))
+    tx.executable = path
+    tx.put(path, content)
+    tx.commit()
 
 
 def _stage(
@@ -401,9 +448,11 @@ def _stage(
     replace_agents=False,
     inherit_hooks=False,
 ):
+    import edition
+
     previous = None if prior else _load(root, user)
     if previous and previous.get("partial"):
-        raise ValueError("上次卸载有冲突，请先检查 doctor 中保留的文件")
+        raise ValueError("上次卸载未完成，请运行 warden doctor 查看保留文件")
     existing = previous or prior
     clients = discover(root, agents, None if replace_agents else existing)
     selected = [
@@ -448,21 +497,19 @@ def _stage(
         ),
         "hook_mode": mode,
         "scope": "global" if user else "project",
-        "edition": hosts.EDITION,
+        "edition": hosts.edition_name(),
     }
     if prior:
         info["switch"] = True
     if requested and os.name == "nt":
-        info["hook_warning"] = (
-            "Windows 原生安装仅接入指令与 Skill，自动钩子可在 WSL 中单独启用。"
-        )
+        info["hook_warning"] = "Windows 支持项目指令和 Skill。自动检查需在 WSL 中安装。"
     if not selected:
         if preview:
             preview(info)
         return {
             **info,
             "status": "unavailable",
-            "reason": "此范围内没有可用客户端，可用 --agents 显式指定或改用项目接入",
+            "reason": "未找到可安装的客户端，请用 --agents 指定，或在项目中安装",
         }
     drift = {}
     records = {}
@@ -482,9 +529,7 @@ def _stage(
         )
         if changed:
             if not overwrite and kind != "hooks":
-                raise ValueError(
-                    "受管文件有改动，请确认后用 --overwrite 备份并覆盖 · " + rel
-                )
+                raise ValueError("安装文件已修改。需要覆盖时使用 --overwrite · " + rel)
             if kind == "hooks":
                 original = _strip_hooks(old, prev["detail"]).hex()
             else:
@@ -492,15 +537,13 @@ def _stage(
                 if kind == "block":
                     block = prev["detail"].encode()
                     if block not in old and BEGIN.encode() in old:
-                        raise ValueError(
-                            "自有指令块也被编辑，请保留用户文本并先核对 · " + rel
-                        )
+                        raise ValueError("Warden 指令段已修改，请检查后重试 · " + rel)
                     original = old.replace(block, b"", 1).hex()
                 elif not rel.startswith("." + PRODUCT + "/"):
                     original = old.hex()
         if old is not None and not prev and kind == "owned":
             if old != data:
-                raise ValueError("同名文件不属于本工具，已保留 · " + rel)
+                raise ValueError("已有同名文件，未覆盖 · " + rel)
             return
         records[rel] = {
             "kind": kind,
@@ -539,7 +582,7 @@ def _stage(
             if src.is_symlink():
                 raise ValueError("运行时文件不能是符号链接")
             if not src.is_file():
-                raise ValueError("运行时不完整 · " + name)
+                raise ValueError("缺少程序文件 · " + name)
             add(
                 ".java-warden/runtime/" + name,
                 content
@@ -599,7 +642,7 @@ def _stage(
         try:
             data = json.loads(raw if raw is not None else b"{}")
         except ValueError as exc:
-            raise ValueError("钩子配置不是有效 JSON，请先检查 " + rel) from exc
+            raise ValueError("钩子配置的 JSON 格式错误 · " + rel) from exc
         if not isinstance(data, dict):
             raise TypeError("钩子配置需要 JSON 对象 · " + rel)
         keys = ["hooks"]
@@ -632,7 +675,7 @@ def _stage(
         if not isinstance(config, dict):
             raise TypeError("钩子结构无效 · " + rel)
         if name == "cursor" and data.setdefault("version", 1) != 1:
-            raise ValueError("不支持的 Cursor hooks 版本，已保留原文件")
+            raise ValueError("Cursor 钩子版本不受支持，未修改原配置")
         if name == "zcode":
             config["enabled"] = True
             keys.append("events")
@@ -648,7 +691,7 @@ def _stage(
         add(rel, _json(data), "hooks", {"path": keys, "groups": groups})
     for rel, record in prev_files.items():
         if rel not in records and not _restore(tx, root, rel, record):
-            raise ValueError("无法安全移除已编辑的文件 · " + rel)
+            raise ValueError("文件已修改，未删除 · " + rel)
     info["hooks"] = bool(active)
     info["effective"] = effective(root, info, user)
     if preview:
@@ -656,7 +699,7 @@ def _stage(
     manifest = {
         "schema": 1,
         "root": str(root),
-        "edition": hosts.EDITION,
+        "edition": hosts.edition_name(),
         "agents": selected,
         "hooks": bool(active),
         "hook_clients": active,
@@ -704,7 +747,7 @@ def _instructions(selected, read, add, prev_files, guide):
             or old.count(BEGIN) > 1
             or old.find(END) < old.find(BEGIN)
         ):
-            raise ValueError("指令标记不完整 · " + rel)
+            raise ValueError("Warden 指令的起止标记不完整 · " + rel)
         if BEGIN in old and rel not in prev_files:
             raise ValueError("已有来源未知的指令块 · " + rel)
         if BEGIN in old:
@@ -736,7 +779,7 @@ def hook_events(root, manifest, user=False):
         if client not in manifest.get("hook_clients", ("codex", "claude")):
             continue
         events[client] = {}
-        path = state_dir(root) / ("observed-" + client + ".json")
+        path = runtime_dir(root) / ("observed-" + client + ".json")
         if path.is_file() and not path.is_symlink():
             observation = json.loads(path.read_bytes())
             if observation.get("fingerprint") == key:
@@ -815,7 +858,7 @@ def doctor(root: Path, user=False, project=None):
         "hook_events": events,
         "modes": {n: hosts.mode(n) if n in events else "guidance" for n in m["agents"]},
         "scope": "global" if user else "project",
-        "edition": hosts.EDITION,
+        "edition": hosts.edition_name(),
         "effective": effective(root, m, user, project),
         "agents": m["agents"],
         "files": files,
@@ -867,11 +910,11 @@ def detach(root, agents, user=False, dry_run=False):
     m = _load(root, user)
     if not m:
         return {"status": "not-installed", "agents": []}
-    if agents == "auto" or m["edition"] != hosts.EDITION:
-        raise ValueError("请在原安装范围显式指定要移除的客户端")
+    if agents == "auto" or m["edition"] != hosts.edition_name():
+        raise ValueError("请在原安装位置用 --agents 指定要移除的客户端")
     requested = {n for n, how in discover(root, agents, None).items() if how == "指定"}
     if not requested or not requested.issubset(m["agents"]):
-        raise ValueError("指定客户端未在本范围接入")
+        raise ValueError("指定客户端未在当前范围安装")
     remaining = [n for n in m["agents"] if n not in requested]
     tx = Changes()
     if remaining:

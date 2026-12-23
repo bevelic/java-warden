@@ -1,6 +1,7 @@
 """Java Warden: Java agent guidance and local evidence."""
 
 import argparse
+import difflib
 import json
 import re
 import subprocess
@@ -24,21 +25,35 @@ from delivery import assess_delivery, hook
 
 HERE = Path(__file__).resolve().parent
 
+COMMANDS = {
+    "install": "安装或更新客户端配置",
+    "update": "检查并安装最新正式版（也可用 upgrade）",
+    "doctor": "查看安装状态和自动检查记录",
+    "uninstall": "卸载项目或用户命令",
+    "verify": "检查代码，使用 --run 运行测试",
+    "plan": "查看检查计划",
+    "rules": "按关键字、章节或规则编号查询开发规范",
+    "hook": "客户端事件入口",
+    "configure": "设置项目规则",
+    "clients": "检测已安装的客户端",
+}
+
 
 class ChineseParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
     def format_help(self):
-        return (
-            super()
-            .format_help()
-            .replace("usage: ", "用法  ")
-            .replace("options:", "选项")
-            .replace("positional arguments:", "子命令")
-            .replace("show this help message and exit", "显示帮助")
-            .replace("show program's version number and exit", "显示版本")
-        )
+        return terminal.help_page(self)
 
     def error(self, message):
+        if any(flag in message.lower() for flag in ("--bundle", "--public")):
+            message = "安装参数无效，请检查命令。"
+        elif message == "the following arguments are required: action":
+            message = "请指定命令，例如 warden doctor。"
         for old, new in (
+            ("the following arguments are required:", "缺少必填参数"),
+            ("invalid int value:", "需要整数，当前值为"),
             ("unrecognized arguments:", "无法识别的参数"),
             ("argument ", "参数 "),
             ("invalid choice:", "可选值不匹配"),
@@ -47,9 +62,14 @@ class ChineseParser(argparse.ArgumentParser):
             ("not allowed with argument", "不能同时使用"),
         ):
             message = message.replace(old, new)
-        self.exit(
-            2, "  × " + message + "\n  › 使用 " + self.prog + " --help 查看帮助\n"
-        )
+        if "--json" in sys.argv or sys.argv[1:2] == ["hook"]:
+            self.exit(2, json.dumps({"error": message}, ensure_ascii=False) + "\n")
+        terminal.write(message, mark="error", stream=sys.stderr)
+        prog = self.prog
+        if prog == "warden" and sys.argv[1:2] and sys.argv[1] in COMMANDS:
+            prog += " " + sys.argv[1]
+        terminal.write(prog + " --help", indent=4, style="36", stream=sys.stderr)
+        self.exit(2)
 
 
 def parser():
@@ -58,43 +78,36 @@ def parser():
         "--version",
         "-V",
         action="version",
-        version="java-warden · Java 守望者 " + terminal.VERSION,
+        version="Java Warden "
+        + ("本地构建" if terminal.VERSION == "dev" else terminal.VERSION),
     )
 
     commands = cli.add_subparsers(dest="action", required=True)
-    for name in (
-        "install",
-        "uninstall",
-        "doctor",
-        "plan",
-        "rules",
-        "verify",
-        "hook",
-        "configure",
-        "clients",
-    ):
-        p = commands.add_parser(
-            name,
-            description={
-                "install": "检测客户端并安装或更新项目接入",
-                "doctor": "查看文件与钩子状态",
-                "uninstall": "卸载项目或用户命令",
-                "verify": "检查项目并按需运行验证",
-                "plan": "制定检查计划",
-                "rules": "按关键字、章节或检测编号查阅黄山版复核提示与适用规则",
-                "hook": "客户端事件入口",
-                "configure": "管理项目约束",
-                "clients": "识别桌面应用、命令行和编辑器",
-            }[name],
-        )
-        p.add_argument("--project", type=Path, help="项目目录，默认向上查找")
+    for name, description in COMMANDS.items():
+        p = commands.add_parser(name, description=description)
         p.add_argument("--json", action="store_true", help="输出机器可读的 JSON")
+        if name == "update":
+            p.add_argument(
+                "--check",
+                "--dry-run",
+                action="store_true",
+                help="只查版本，不下载安装包",
+            )
+            p.add_argument(
+                "-y",
+                "--yes",
+                action="store_true",
+                help="跳过确认，更新命令、全局配置和已接入的项目",
+            )
+            continue
+        p.add_argument("--project", type=Path, help="项目目录，默认向上查找")
         if name in ("install", "uninstall", "doctor", "hook"):
             p.add_argument(
+                "-g",
                 "--global",
                 dest="user",
                 action="store_true",
-                help="管理当前用户的跨项目接入",
+                help="使用当前用户的全局配置",
             )
         if name in ("install", "uninstall"):
             p.add_argument(
@@ -103,20 +116,24 @@ def parser():
         if name == "uninstall":
             p.add_argument("--agents", help="仅移除指定客户端，多个用逗号分隔")
             p.add_argument("--dry-run", action="store_true", help="预览客户端移除操作")
-        if name == "doctor":
+        if name in ("doctor", "clients"):
             p.add_argument(
-                "--details", action="store_true", help="显示接入层级与历史记录"
+                "--details",
+                action="store_true",
+                help="显示安装详情和历史记录"
+                if name == "doctor"
+                else "显示检测来源、版本要求和未发现的客户端",
             )
         if name == "install":
             p.add_argument(
                 "--replace-agents",
                 action="store_true",
-                help="用选择的客户端替换当前范围名单，默认追加",
+                help="替换已配置的客户端，默认保留并添加",
             )
             p.add_argument(
                 "--inherit-hooks",
                 action="store_true",
-                help="项目继承用户级钩子，不重复写入",
+                help="使用全局钩子配置",
             )
             p.add_argument(
                 "--agents",
@@ -127,13 +144,13 @@ def parser():
                 "--hooks",
                 action=argparse.BooleanOptionalAction,
                 default=None,
-                help="启用或移除受支持客户端的钩子",
+                help="启用或关闭自动检查",
             )
             p.add_argument(
                 "-i",
                 "--interactive",
                 action="store_true",
-                help="在终端选择客户端，预览后确认安装",
+                help="选择客户端并确认安装",
             )
             editions = p.add_mutually_exclusive_group()
             editions.add_argument(
@@ -143,10 +160,10 @@ def parser():
                 "--public", action="store_true", help=argparse.SUPPRESS
             )
             p.add_argument(
-                "--overwrite", action="store_true", help="备份并覆盖改动过的受管文件"
+                "--overwrite", action="store_true", help="备份并覆盖已修改的安装文件"
             )
             p.add_argument(
-                "--no-cli", action="store_true", help="只接入项目，不安装用户命令"
+                "--no-cli", action="store_true", help="只配置项目，不安装 warden 命令"
             )
             p.add_argument("--dry-run", action="store_true", help="只预览变更，不写入")
         if name in ("install", "configure"):
@@ -155,40 +172,50 @@ def parser():
                 action="append",
                 default=[],
                 metavar="KEY=Test.method",
-                help="契约涉及的文件变化时要求该行为测试实际通过，按项目设置",
+                help="指定项目规则要求通过的测试方法",
             )
             p.add_argument(
                 "--contract",
                 action="append",
                 default=[],
                 metavar="KEY=VALUE",
-                help="设置明确的项目契约，可重复",
+                help="设置项目约定，可重复",
             )
             p.add_argument(
-                "--delivery", choices=["auto", "observe"], help="仅观察或按缺口自动补验"
+                "--delivery",
+                choices=["auto", "observe"],
+                help="只记录结果或自动提示 Agent 完成检查",
             )
-            p.add_argument("--module", help="只为指定模块配置契约")
+            p.add_argument("--module", help="仅设置指定模块的约定")
             p.add_argument(
-                "--clear-contracts", action="store_true", help="清除当前层级的契约选项"
+                "--clear-contracts",
+                action="store_true",
+                help="清除当前项目或模块的约定",
             )
             p.add_argument(
                 "--profile", choices=list(engine.PROFILES), help="选择项目策略"
             )
             p.add_argument(
-                "--block", action="append", default=[], help="将规则提升为阻断，可重复"
+                "--block",
+                action="append",
+                default=[],
+                help="将指定规则设为必须通过，可重复",
             )
             p.add_argument(
-                "--require", action="append", default=[], help="指定必测类，可重复"
+                "--require",
+                action="append",
+                default=[],
+                help="指定必须运行的测试类，可重复",
             )
             p.add_argument(
-                "--clear-blocks", action="store_true", help="重置自定义阻断项"
+                "--clear-blocks", action="store_true", help="清除自定义必过规则"
             )
             p.add_argument(
-                "--clear-requirements", action="store_true", help="重置必测类"
+                "--clear-requirements", action="store_true", help="清除指定的测试类"
             )
         if name == "rules":
             p.add_argument(
-                "--contracts", action="store_true", help="查看项目可选契约与验证方法"
+                "--contracts", action="store_true", help="查看可用的项目约定和测试要求"
             )
             p.add_argument(
                 "query",
@@ -207,20 +234,20 @@ def parser():
                 help="任务类型。develop 需在修改前建立基线，verify 检查已有改动",
             )
             p.add_argument(
-                "--staged", action="store_true", help="单独核对暂存区，不执行构建"
+                "--staged", action="store_true", help="只检查暂存区，不运行构建"
             )
-            p.add_argument("--task", help="使用本地任务编号延续同一范围和基线")
+            p.add_argument("--task", help="继续检查指定任务")
             p.add_argument(
                 "--path",
                 action="append",
                 default=[],
-                help="明确目标文件或目录，相对于工程根目录，可重复",
+                help="指定文件或目录，使用项目内相对路径，可重复",
             )
             p.add_argument(
                 "--expect",
                 action="append",
                 default=[],
-                help="必验行为，采用 测试类.方法，可重复",
+                help="指定必须运行的测试方法，格式为 测试类.方法",
             )
         if name == "plan":
             p.add_argument(
@@ -282,10 +309,10 @@ def _policy(root, args):
     if any(
         not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", c) for c in selected["require"]
     ):
-        raise ValueError("只接受简单测试类名")
+        raise ValueError("请输入测试类名，不含包名或通配符")
     if args.proof:
         if args.module:
-            raise ValueError("--proof 为项目级行为要求，请单独设置模块选项")
+            raise ValueError("--proof 仅用于项目，不能与 --module 同时使用")
         proofs = selected.setdefault("proofs", {})
         for pair in args.proof:
             k, _, name = pair.partition("=")
@@ -294,7 +321,7 @@ def _policy(root, args):
                 "history_rewrite",
                 "change_size",
             ):
-                raise ValueError("此契约不支持行为用例")
+                raise ValueError("此项目约定不支持指定测试方法")
             proofs[k] = engine.requirements([*proofs.get(k, []), name])
     if args.delivery:
         selected["delivery"] = args.delivery
@@ -314,7 +341,7 @@ def _policy(root, args):
         for pair in args.contract:
             k, sep, v = pair.partition("=")
             if not sep:
-                raise ValueError("项目契约使用 KEY=VALUE")
+                raise ValueError("项目约定格式应为 KEY=VALUE")
             settings[k] = v
         target["contracts"] = registry.validate_contracts(settings)
         registry.scoped_contracts(selected)
@@ -345,11 +372,11 @@ def _install(root, args, packaged):
             and args.hooks is None
             and set(choice.split(",")) & set(clients.HOOKS)
         ):
-            args.hooks = terminal.ask("启用自动钩子？[Y/n]").lower() in ("", "y", "yes")
+            args.hooks = terminal.ask("启用自动检查？[Y/n]").lower() in ("", "y", "yes")
     if not args.json:
         terminal.header(
             ("预览 · " if args.dry_run else "")
-            + ("用户全局接入" if args.user else "项目接入"),
+            + ("全局安装" if args.user else "项目安装"),
             None if args.user else root,
         )
     cli = launcher = None
@@ -389,9 +416,9 @@ def _install(root, args, packaged):
         )
     if args.interactive and not args.dry_run:
         for rel in result.get("drift", []):
-            terminal.line("warn", "将备份并覆盖受管文件 · " + rel)
+            terminal.line("warn", "将备份并覆盖 · " + rel)
         if launcher:
-            terminal.line("info", "将同步用户命令 ~/.local/bin/warden")
+            terminal.line("info", "将更新命令 ~/.local/bin/warden")
         if terminal.ask(
             f"确认写入 {len(result['changed'])} 个文件？[y/N]"
         ).lower() not in ("y", "yes"):
@@ -411,11 +438,45 @@ def _install(root, args, packaged):
     return result
 
 
+def menu():
+    # Re-enter the same launcher so each choice uses its own project and rules.
+    archive = getattr(sys, "_warden_archive", None)
+    entry = (
+        [sys.executable, "-I", str(archive)]
+        if archive
+        else [sys.executable, "-E", "-s", str(HERE / "warden.py")]
+    )
+    project = command.locate(Path.cwd().resolve(), java_only=True)
+    try:
+        for choice in terminal.menu(project, bool(archive)):
+            status = subprocess.run([*entry, *choice], check=False).returncode
+            if status in (130, -2):
+                return 130
+    except EOFError:
+        print()
+    return 0
+
+
 def main():
-    if len(sys.argv) == 1 or sys.argv[1:] in (["-h"], ["--help"]):
+    if not hasattr(sys, "_warden_archive"):
+        sys.argv[1:] = command.arguments(sys.argv[1:])
+    if len(sys.argv) == 1 and terminal.interactive():
+        return menu()
+    if len(sys.argv) == 1 or sys.argv[1:] == ["--help"]:
         terminal.intro()
         return 0
-    args = parser().parse_args()
+    cli = parser()
+    name = sys.argv[1]
+    if name not in COMMANDS and not name.startswith("-"):
+        choices = [*COMMANDS, *command.ALIASES, "help", "version"]
+        match = difflib.get_close_matches(name, choices, n=1, cutoff=0.65)
+        hint = f"。相近命令为 warden {match[0]}。" if match else ""
+        cli.error(f"未知命令 {name[:48]}{hint}")
+    args = cli.parse_args()
+    if args.action == "update":
+        import updater
+
+        return updater.run(args)
     installed = HERE.name == "runtime" and HERE.parent.name == ".java-warden"
     home = Path.home().resolve()
     packaged = hasattr(sys, "_warden_archive")
@@ -440,14 +501,18 @@ def main():
         if args.json:
             print(json.dumps(result, ensure_ascii=False))
         else:
-            terminal.inventory(result)
+            terminal.inventory(result, args.details)
         return 0
     if (
         args.action == "install"
         and not user
         and not args.project
         and not args.cli_only
-        and (args.public or args.bundle or edition.PROTECTED)
+        and (
+            args.public
+            or args.bundle
+            or (edition.PROTECTED and not getattr(sys, "_warden_reusing", False))
+        )
         and adapters.manifest_path(home, True).exists()
     ):
         # With no explicit project, an edition switch retains the existing user scope.
@@ -456,20 +521,18 @@ def main():
         if args.public and edition.PROTECTED:
             raise ValueError("安装选项与当前安装包不兼容")
         if args.bundle and args.cli_only:
-            raise ValueError("此安装包需要接入客户端，请使用 --global 或 --project")
-        if not edition.PROTECTED:
-            if args.bundle and not packaged:
-                raise ValueError("请使用发行包安装")
-            if args.bundle or (
-                packaged
-                and Path(sys._warden_archive) == command.target()
-                and not args.public
-                and not args.cli_only
-                and adapters.has_bundle()
-            ):
-                return command.install_bundle()
+            raise ValueError("请用 --global 安装，或用 --project 指定项目")
+        if args.bundle and not args.dry_run and not edition.PROTECTED:
+            if not packaged:
+                raise ValueError("请使用安装包或已安装的 warden 命令。")
+            return command.install_bundle()
         if edition.PROTECTED and not packaged:
-            raise ValueError("重新安装须使用访问码保护的发行包")
+            if installed and command.target().is_file():
+                return subprocess.run(
+                    [sys.executable, "-I", str(command.target()), *sys.argv[1:]],
+                    check=False,
+                ).returncode
+            raise ValueError("请使用安装包或已安装的 warden 命令。")
     cwd = Path.cwd().resolve()
     implicit = not user and not args.project and not installed
     root = (
@@ -488,15 +551,13 @@ def main():
             raise ValueError("--agents 不能与 --cli-only 同用")
         if only:
             if getattr(args, "no_cli", False) or (edition.PROTECTED and not remove):
-                raise ValueError(
-                    "只安装命令请使用 --cli-only，接入用户客户端请使用 --global"
-                )
+                raise ValueError("仅安装命令使用 --cli-only，全局安装使用 --global")
             if remove and adapters.manifest_path(home, True).exists():
                 raise ValueError("全局钩子依赖命令，请先执行 warden uninstall --global")
             if not args.json:
                 terminal.header("用户命令")
                 if root == home and not args.cli_only:
-                    terminal.line("warn", "当前位置是主目录，已跳过项目接入。")
+                    terminal.line("warn", "当前目录为主目录，仅安装 warden 命令。")
             cli = command.global_command(getattr(args, "dry_run", False), remove)
             data = {"status": "cli-only", "cli": cli}
             if args.json:
@@ -504,24 +565,6 @@ def main():
             else:
                 terminal.result(data, root, args.action)
             return 2 if cli.get("problem") else 0
-    if packaged and not edition.PROTECTED and args.action != "install":
-        # Global hooks never load an executable from the project.
-        if (
-            not user
-            and args.action != "hook"
-            and root != home
-            and (found or args.project)
-        ):
-            delegated = command.bundle_runtime(root, sys.argv[1:])
-            if delegated is not None:
-                return delegated
-        if user or (
-            args.action not in ("hook", "uninstall")
-            and adapters.has_bundle(user_only=True)
-        ):
-            delegated = command.bundle_runtime(home, sys.argv[1:], True)
-            if delegated is not None:
-                return delegated
     if args.action == "hook":
         payload = json.loads(sys.stdin.read(1024 * 1024))
         payload = clients.normalize(args.client, args.event, payload)
@@ -536,17 +579,7 @@ def main():
             if args.json:
                 print(json.dumps(registry.CONTRACTS, ensure_ascii=False))
             else:
-                terminal.header("可选项目契约")
-                for name, spec in registry.CONTRACTS.items():
-                    terminal.line(
-                        "info",
-                        name
-                        + " · "
-                        + spec["title"]
-                        + " · "
-                        + " / ".join(spec["choices"]),
-                    )
-                    terminal.line("skip", spec["review"])
+                terminal.contracts(registry.CONTRACTS)
             return 0
         rows = standards.reviews(args.query, args.strength)
         extra = sorted(
@@ -567,27 +600,24 @@ def main():
                             for r in sorted(checks.RULES)
                             if args.query and args.query.casefold() in r.casefold()
                         ],
-                        "edition": clients.EDITION,
+                        "edition": clients.edition_name(),
                     },
                     ensure_ascii=False,
                 )
             )
         else:
-            terminal.rules(rows, extra, args.all, args.query)
-            if args.query.upper() in checks.RULES:
-                item = registry.rule(args.query.upper())
-                for field in ("reason", "applies", "fix", "validate"):
-                    terminal.line("info", item[field])
+            detail = (
+                registry.rule(args.query.upper())
+                if args.query.upper() in checks.RULES
+                else None
+            )
+            terminal.rules(rows, extra, args.all, args.query, detail)
         return 0
     if not user and args.action not in ("doctor", "uninstall"):
         if root in (home, Path(root.anchor)):
-            raise ValueError(
-                "请进入实际项目或使用 --project 指定项目，不会扫描主目录或根目录。"
-            )
+            raise ValueError("请进入项目目录，或用 --project 指定项目。")
         if implicit and not found and (packaged or edition.PROTECTED):
-            raise ValueError(
-                "没有识别到项目，请进入 Java 项目或使用 --project 明确指定目录"
-            )
+            raise ValueError("未找到 Java 项目，请切换目录或用 --project 指定。")
     code = 0
     if args.action in ("plan", "verify"):
         options = {
@@ -625,7 +655,7 @@ def main():
             or args.clear_contracts
         )
         if user and custom:
-            raise ValueError("请在具体工程中用 warden configure 设置项目策略")
+            raise ValueError("请在项目目录中运行 warden configure 设置规则。")
         selected = _policy(root, args) if custom else None
         result = (
             _install(root, args, packaged)
@@ -665,10 +695,11 @@ def main():
                 )
             else:
                 terminal.header("本机诊断")
-                terminal.line("ok", "命令可用 · " + str(sys._warden_archive))
+                terminal.line("ok", "warden 命令可用")
+                terminal.write(sys._warden_archive, style="2")
                 terminal.line(
                     "info",
-                    "运行 warden clients 查看可接入的应用，warden install --global 启用跨项目接入。",
+                    "运行 warden clients 查看客户端，运行 warden install --global 安装。",
                 )
             return 0
         else:
@@ -704,7 +735,7 @@ def main():
         elif (
             not user and result["status"] == "uninstalled" and not result.get("agents")
         ):
-            state = adapters.state_dir(root)
+            state = adapters.runtime_dir(root)
             for file in [
                 state / "policy.json",
                 state / "last.json",
@@ -718,7 +749,9 @@ def main():
                 state / "cleanup.json",
             ]:
                 file.unlink(missing_ok=True)
-    result.setdefault("edition", clients.EDITION)
+    if result.get("replaced"):
+        result["replaced"] = True
+    result.setdefault("edition", clients.edition_name())
     if user:
         result["scope"] = "global"
     if args.json:

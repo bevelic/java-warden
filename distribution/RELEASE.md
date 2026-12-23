@@ -1,24 +1,31 @@
-## Java Warden · Java 守望者
+## Java Warden · 交互菜单与在线更新
 
-在 Java 工程里照常向 Agent 提出需求。Java Warden 按改动选择规则和测试，检查最新测试报告，并在客户端支持时提醒 Agent 补验。
+在终端输入 `warden` 即可查看安装状态、检测客户端、查询规范和检查更新。在 Java 项目中，菜单还提供代码检查和项目配置。通过管道调用或重定向输出时，无参命令直接显示帮助。
 
-### 本次更新
+### 常用命令
 
-- 开发、核验已有改动和只读任务分别处理。支持跨提交跟踪、并行会话隔离、暂存内容检查和单任务诊断。
-- 公共接口变化时检查下游编译，识别删除断言、改变预期和缩小测试范围。可绑定必须运行的测试方法。
-- 重用有效的构建证据，减少无关文档触发的构建。对可识别的 Gradle 未执行任务最多补跑一次。
-- 新增模块契约、单端卸载、接入名单替换、钩子继承与观察模式。详见[任务与命令参考](https://github.com/bevelic/java-warden/blob/main/docs/usage.md)。
-- [验证记录](https://github.com/bevelic/java-warden/blob/main/docs/04-validation.md)区分真实构建、客户端回放和仍需业务验证的范围。
+| 操作 | 命令 |
+|---|---|
+| 查看帮助 | `warden help` 或 `warden --help` |
+| 查看安装选项 | `warden help install` 或 `warden install --help` |
+| 诊断全局安装 | `warden status -g` 或 `warden doctor --global` |
+| 静态检查 | `warden check` 或 `warden verify` |
+| 仅查询最新版本 | `warden update --check` |
+| 更新到下一版 | `warden update` 或 `warden upgrade` |
 
-### 安装或更新
+安装和诊断页面按客户端归纳状态，支持窄终端。命令拼写有误时会提示相近命令。指定多个客户端时可以使用中文或英文逗号。
 
-macOS、Linux 和 WSL 需要 Python 3.9+ 和 curl。
+### 首次安装或从 v0.1.8 及更早版本升级
+
+旧版本还没有 `update` 命令。macOS、Linux 和 WSL 用户准备好 Python 3.9+ 和 curl 后，按原安装范围重新安装。全局安装示例如下。
 
 ```sh
 curl -fsSL https://github.com/bevelic/java-warden/releases/latest/download/install.sh | sh -s -- --global
 ```
 
-用 `warden clients` 确认本机工具，按客户端提示审核钩子。打开新的本地代码会话，在 Java 工程完成一次开发后运行 `warden doctor`。
+只安装命令时，将 `--global` 换成 `--cli-only`。单独接入的项目可在项目根目录执行 `warden install` 刷新。安装后运行 `warden version` 核对版本。
+
+从本版开始，运行 `warden update` 可查看新版本和更新范围。确认后，程序校验安装包并更新命令和已有配置，保留客户端名单、自动检查开关和项目规则。脚本可使用 `warden update --yes --json`。
 
 离线安装可下载 `java-warden.pyz` 并核对同一版本的 `SHA256SUMS`，再执行 `python3 -I java-warden.pyz install --global`。Windows 原生使用 `python`，支持命令和 Skill，自动钩子请在 WSL 中接入。
 

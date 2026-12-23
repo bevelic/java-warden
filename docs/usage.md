@@ -2,6 +2,29 @@
 
 [首页](../README.md) · [规则目录](07-rules.md)
 
+## 菜单与帮助
+
+在终端输入 `warden` 打开菜单。输入编号执行操作，输入 `m` 返回菜单，回车或 `q` 退出。检测到 Java 项目时，菜单还会提供代码检查和项目配置。菜单中的代码检查不会运行构建。输入或输出重定向时，无参命令直接显示帮助并退出。
+
+| 操作 | 常用命令 | 其他写法 |
+|---|---|---|
+| 查看帮助 | `warden help` | `warden --help`、`warden -h` |
+| 查看命令选项 | `warden help install` | `warden install --help`、`warden install help` |
+| 查看版本 | `warden version` | `warden --version`、`warden -v`、`warden -V` |
+| 查看全局状态 | `warden doctor --global` | `warden status -g` |
+| 检查改动 | `warden verify` | `warden check` |
+| 更新程序 | `warden update` | `warden upgrade` |
+
+命令名和客户端名称不区分大小写。`--agents` 支持中英文逗号，例如 `--agents Codex，Claude`。`--json` 和 `--global` 也可以放在支持它们的子命令前。拼写错误时只提示相近的命令。
+
+## 更新程序
+
+运行 `warden update --check` 查询 GitHub 上的最新正式版，只获取版本信息。只有主动调用更新命令时才检查新版本。
+
+运行 `warden update` 时，程序会列出更新范围。确认后，程序下载对应版本的安装包，核对 SHA-256 和版本号，再更新本机命令、已有全局配置和单独安装过的项目。未找到的项目目录会跳过。原客户端名单、自动检查开关和项目规则会保留。如果发现文件冲突，先解决冲突再重试。已安装的正式版不会降级。
+
+脚本可用 `warden update --check --json` 查询，或用 `warden update --yes --json` 确认安装。需要确认时，非交互调用和 JSON 模式返回 `confirmation_required`，退出码为 2。旧版本没有 `update` 命令时，先按原安装方式安装新版。
+
 ## 安装范围
 
 - `warden install --global` 给当前用户接入所有已检测到的适用客户端。`warden install --global -i` 支持选择客户端、钩子和最终确认。`--no-hooks` 保留 Skill，`--dry-run` 只看计划。
@@ -31,7 +54,7 @@ Windows 原生入口使用 `warden.cmd`，提供命令和 Skill。自动钩子�
 进入项目后选一种接入方式。`warden install -i` 支持终端交互，`--agents auto` 跳过未检测到的客户端。指定 `--agents codex,claude` 可以添加客户端。重复安装保留已接入项和原钩子开关，`--no-hooks` 移除本工具管理的钩子。用 `--replace-agents` 替换名单，交互安装的确认名单也按替换处理。`warden uninstall --agents claude --dry-run` 预览单端移除，去掉 `--dry-run` 后执行。`--inherit-hooks` 让项目继承已有用户钩子。
 
 - 预览用 `warden install --dry-run --hooks`。`--overwrite` 对外部改过的受管内容先做本机备份。已有的其他钩子和标记块以外的指令继续保留。冲突标记或来源未知的同名文件会停止安装。
-- 更新命令请重新执行上方下载脚本。再从已单独接入的项目内运行 `warden install` 更新项目运行时。只重复执行本机命令时使用当前命令已有的版本。
+- 运行 `warden install` 调整客户端和项目配置时，使用本机已有版本。
 - 在 Git、Maven、Gradle 或已接入的项目子目录可向上定位根。多层仓库或没有常规构建入口时用 `--project` 指定根目录。安装器不会将主目录和文件系统根目录当作工程。
 - 默认以中文输出，交互终端自动着色。`NO_COLOR=1`、重定向和 `--json` 不带颜色。脚本读取结果请传 `--json`，交互模式和机器输出互斥。单独执行 `warden uninstall --cli-only` 删除用户命令，不影响工程配置。
 - `warden rules` 查看复核章节，`warden rules 并发 --strength 强制` 检索条款，`warden rules --all` 显示全部。`plan --focus` 按主题附带最多两条额外复核提示。检测器编号可用于 `--block`，手册编号仅用于查阅。
@@ -46,7 +69,7 @@ python3 warden/warden.py install --project /path/to/project --agents auto --hook
 
 已有单文件包时将命令中的 `warden/warden.py` 换成该包路径即可，目标机无需克隆本仓库。用 `python3 tools/package.py` 可在本机生成 `local/java-warden.pyz`。源码入口只写项目文件和按项目隔离的本地状态。发行包还会安装用户命令，可用 `--no-cli` 跳过，同版项目安装不修改全局客户端配置或构建。
 
-运行 `warden clients` 查看命令行、桌面应用和编辑器扩展的检测结果。`--agents auto` 也可改为 `--agents chatgpt,claude-desktop,opencode,idea`。别名会归并到同一客户端，桌面和命令行共用安装文件。参见[各端能力和适用条件](03-clients.md)。
+运行 `warden clients` 查看已发现客户端的用户级与项目级接入方式。用 `warden clients --details` 展开检测来源、兼容条件及未检测名单。`--agents auto` 也可改为 `--agents chatgpt,claude-desktop,opencode,idea`。别名会归并到同一客户端，桌面和命令行共用安装文件。参见[各端能力和适用条件](03-clients.md)。
 
 用户接入在新会话的工作目录向上查找 Maven、Gradle 文件和标准 Java 源码目录，遇到 Git 根或用户主目录停止。没有顶层构建文件的 Git 工程，还会检查根目录的 Java 文件和最多 128 个直接子项中的构建入口。深层独立模块请从模块目录打开。非 Java 目录不建立会话检查记录。钩子只读取工作区和已有证据，不执行项目构建。
 

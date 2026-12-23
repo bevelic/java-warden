@@ -15,6 +15,63 @@ import adapters
 import terminal
 
 
+class TerminalViews(unittest.TestCase):
+    def test_menu_uses_fixed_commands_and_keeps_query_literal(self):
+        inputs = ["invalid", "m", "1", "3", "--run", "6", "q"]
+        with (
+            patch("builtins.input", side_effect=inputs),
+            patch.object(sys, "stdout", io.StringIO()),
+        ):
+            self.assertEqual(
+                list(terminal.menu(Path("/project"), True)),
+                [["doctor"], ["rules", "--", "--run"], ["verify"]],
+            )
+        with (
+            patch("builtins.input", side_effect=["6", "7", ""]),
+            patch.object(sys, "stdout", io.StringIO()) as out,
+        ):
+            self.assertEqual(list(terminal.menu(None, True)), [])
+            self.assertNotIn("warden verify", out.getvalue())
+
+    def test_compact_doctor(self):
+        data = {
+            "scope": "global",
+            "active_project": "/work/中文工程",
+            "agents": ["claude", "opencode", "vscode"],
+            "status": "installed",
+            "files": [],
+            "hook_events": {"claude": {}, "opencode": {"paired": True}},
+            "effective": {
+                "claude": {"source": "global"},
+                "opencode": {"source": "off"},
+                "vscode": {"source": "guidance"},
+            },
+        }
+        for columns in (38, 96):
+            with (
+                self.subTest(columns=columns),
+                patch.dict(os.environ, COLUMNS=str(columns)),
+                patch.object(sys, "stdout", io.StringIO()) as out,
+            ):
+                terminal.result(data, None, "doctor")
+                text = out.getvalue()
+                for key in data["agents"]:
+                    self.assertEqual(text.count(terminal.NAMES[key]), 1)
+                self.assertIn("项目已停用", text)
+                self.assertNotIn("已运行", text)
+                self.assertNotIn("/hooks", text)
+                self.assertIn("安装正常", text)
+                self.assertLess(max(map(terminal.cells, text.splitlines())), columns)
+
+    def test_absent_names_are_opt_in(self):
+        result = {"kimi": {"detected": False}}
+        with patch.object(sys, "stdout", io.StringIO()) as out:
+            terminal.inventory(result)
+            self.assertNotIn("Kimi", out.getvalue())
+            terminal.inventory(result, details=True)
+            self.assertIn("Kimi", out.getvalue())
+
+
 class TerminalIntegration(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -86,6 +143,42 @@ class TerminalIntegration(unittest.TestCase):
                 summary = self.runcli(*args)
                 for marker in ("--bundle", "--public", "访问码"):
                     self.assertNotIn(marker, summary)
+
+    def test_help_aliases_and_non_interactive_default(self):
+        guide = self.runcli("--help")
+        for args in ((), ("help",), ("-h",)):
+            self.assertEqual(self.runcli(*args), guide)
+        for name, alias in (
+            ("update", "upgrade"),
+            ("verify", "check"),
+            ("doctor", "status"),
+            ("install", "INSTALL"),
+        ):
+            expected = self.runcli(name, "--help")
+            self.assertEqual(self.runcli("help", alias), expected)
+            self.assertEqual(self.runcli(alias, "help"), expected)
+        for option in ("version", "-v", "-V"):
+            self.assertEqual(self.runcli(option), self.runcli("--version"))
+        self.assertFalse((self.base / "state").exists())
+
+    def test_short_options_and_misspelling(self):
+        installed = self.jsoncli("INSTALL", "-g", "--agents", "Codex， CLAUDE")
+        self.assertEqual(installed["agents"], ["codex", "claude"])
+        self.assertEqual(
+            self.jsoncli("status", "-g"),
+            json.loads(self.runcli("--json", "--global", "doctor")),
+        )
+        command = self.home / ".local/bin/warden"
+        proc = subprocess.run(
+            [sys.executable, "-I", str(command), "uninstal", "-g", "--json"],
+            env=self.env,
+            cwd=self.project,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("warden uninstall", json.loads(proc.stderr)["error"])
+        self.assertEqual(self.jsoncli("doctor", "-g")["agents"], installed["agents"])
 
     def test_home_installs_only_command(self):
         result = self.install(cwd=self.home)
@@ -508,6 +601,8 @@ class TerminalIntegration(unittest.TestCase):
     def test_user_and_project_migrate_together(self):
         import zipfile
 
+        import updater
+
         # A synthetic policy module exercises both migrations without any private content.
         bundle = self.base / "fixture.pyz"
         with zipfile.ZipFile(self.bundle) as src, zipfile.ZipFile(bundle, "w") as out:
@@ -515,6 +610,9 @@ class TerminalIntegration(unittest.TestCase):
                 content = src.read(f)
                 if f == "edition.py":
                     content = content.replace(b"PROTECTED = False", b"PROTECTED = True")
+                    content = content.replace(
+                        b"RULES = set()", b'RULES = {"DEMO.EXTRA"}'
+                    )
                 elif f == "__main__.py":
                     # Like the sealed installer, always put the public launcher on PATH.
                     content = content.replace(
@@ -537,7 +635,7 @@ class TerminalIntegration(unittest.TestCase):
         self.assertEqual(conflict.read_text(), "unmanaged")
         conflict.unlink()
         data = self.jsoncli(*args, executable=bundle)
-        self.assertEqual(data["replaced"], "public")
+        self.assertTrue(data["replaced"])
         self.assertTrue(pub.is_file())
         self.assertEqual(list(pub.parent.parent.glob("java-warden*/SKILL.md")), [pub])
         self.assertTrue((self.project / ".java-warden/runtime/warden.py").exists())
@@ -547,8 +645,47 @@ class TerminalIntegration(unittest.TestCase):
             self.assertEqual(
                 self.jsoncli(command, executable=entry)["edition"], "bundle"
             )
+        self.jsoncli(
+            "configure",
+            "--block",
+            "DEMO.EXTRA",
+            "--require",
+            "ExtraTest",
+            executable=entry,
+        )
+        self.assertIn(
+            "DEMO.EXTRA", self.runcli("doctor", "--details", executable=entry)
+        )
+        for flags in (
+            ("--global", "--dry-run"),
+            ("--global", "--agents", "kimi"),
+            ("--agents", "codex"),
+        ):
+            self.assertEqual(
+                self.jsoncli("install", *flags, executable=entry)["edition"], "bundle"
+            )
+        # Replacing the shared core must not re-authenticate or change installed rules.
+        with (
+            patch.dict(os.environ, self.env),
+            patch.object(sys, "_warden_archive", entry, create=True),
+            patch.object(updater, "download", return_value=self.bundle.read_bytes()),
+        ):
+            updater.replace("v0.1.999", updater.snapshot())
+        self.assertIn(
+            "DEMO.EXTRA", self.jsoncli("rules", executable=entry)["other_rules"]
+        )
+        self.assertIn("ExtraTest", self.runcli("status", "--details", executable=entry))
         data = self.jsoncli(*args, "--public", executable=entry)
-        self.assertEqual(data["replaced"], "bundle")
+        self.assertTrue(data["replaced"])
+        self.assertNotIn("bundle", str(data))
+        for command in (
+            ("doctor", "--details"),
+            ("doctor", "--global", "--json"),
+            ("configure", "--profile", "general", "--json"),
+        ):
+            text = self.runcli(*command, executable=entry)
+            self.assertNotIn("DEMO.EXTRA", text)
+            self.assertNotIn("ExtraTest", text)
         self.assertTrue(pub.is_file())
         self.assertEqual(list(pub.parent.parent.glob("java-warden*/SKILL.md")), [pub])
         self.assertEqual(

@@ -27,6 +27,18 @@ with tempfile.TemporaryDirectory(prefix='java-warden-') as folder:
         for name in {files!r}:
             (Path(folder)/name).write_bytes(archive.read(name))
     sys.path.insert(0,folder)
+    sys.dont_write_bytecode=True
+    import command
+    try:
+        sys.argv[1:]=command.arguments(sys.argv[1:])
+        command.select_rules(folder)
+    except (OSError,ValueError,KeyError,TypeError) as exc:
+        import json
+        message = str(exc)
+        if "--json" in sys.argv or sys.argv[1:2] == ["hook"]:
+            message = json.dumps({{"error":message}},ensure_ascii=False)
+        print(message,file=sys.stderr)
+        sys.exit(3)
     runpy.run_path(str(Path(folder)/'warden.py'),run_name='__main__')
 """
 output = Path(sys.argv[1]) if len(sys.argv) > 1 else root / "local" / "java-warden.pyz"
