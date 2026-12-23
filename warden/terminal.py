@@ -105,6 +105,17 @@ def inventory(result):
 
 def preflight(result):
     print("\n  " + color("客户端预检", "1"))
+    if result.get("upgrade"):
+        line(
+            "info",
+            "替换本范围名单"
+            if result.get("selection") == "replace"
+            else "追加名单，保留已接入客户端",
+        )
+    if result.get("removed_agents"):
+        line(
+            "warn", "将移除 · " + "、".join(NAMES[x] for x in result["removed_agents"])
+        )
     absent = []
     user = result.get("scope") == "global"
     for key, why in result["detected"].items():
@@ -138,8 +149,10 @@ def preflight(result):
 def events(result):
     for client, info in result.get("hook_events", {}).items():
         found = [k for k in ("SessionStart", "Stop") if k in info]
-        level = result.get("levels", {}).get(client)
+        level = result.get("levels", {}).get(client) if result.get("details") else None
         label = NAMES[client] + (f" · L{level}" if level is not None else "")
+        if result.get("details") and info.get("history", {}).get("paired"):
+            line("info", label + " · 过去收到过完整回调，仅作历史参考")
         if info.get("paired"):
             line(
                 "ok",
@@ -154,13 +167,14 @@ def events(result):
         status = info.get("delivery")
         verdicts = {
             "pending": "正在等待本次任务结束",
+            "read_only": "只读或纯文档，无需补验",
             "checked": "结束时的代码快照已有通过记录",
             "unchanged": "没有新增待验代码",
             "requested": "已请求补验，等待新的检查结果",
             "unavailable": "构建条件不足，未通过验收",
             "stalled": "未取得新证据，已停止重复请求",
             "limit": "已到补验上限，验证仍未完成",
-            "observe": "终端只能记录，需主动复验",
+            "observe": "仅观察，未自动继续。核对意图、作用域或客户端能力",
         }
         if status in verdicts:
             line(
@@ -187,6 +201,24 @@ def result(data, root, action):
             ),
             None if user else root,
         )
+        if action == "doctor" and data.get("task"):
+            task = data["task"]
+            verdict = task.get("verdict")
+            text = {
+                "ready": "已取得本次验证证据",
+                "blocked": "存在未验证范围",
+                "needs_work": "仍需修复或补验",
+                "not_applicable": "无适用检查",
+                "expired": "原证据已失效",
+            }.get(verdict, "等待本次任务结束")
+            line(
+                "ok"
+                if verdict == "ready"
+                else "warn"
+                if verdict in ("blocked", "needs_work", "expired")
+                else "info",
+                "本次任务 · " + text,
+            )
         if user:
             line("info", "用户全局接入")
             if status in ("installed", "attention"):
@@ -238,7 +270,9 @@ def result(data, root, action):
         if data.get("backup"):
             line("info", "受管文件备份 · " + data["backup"])
         events(data)
-        if not data.get("hooks"):
+        if data.get("hook_mode") == "inherit":
+            line("info", "项目继承已启用的用户级钩子，未重复写入。")
+        elif not data.get("hooks"):
             line("info", "已使用 Skill 与项目指令，未启用自动结束钩子。")
         next_cmd = (
             "warden doctor"
@@ -272,10 +306,18 @@ def result(data, root, action):
                     + " · "
                     + file["path"],
                 )
-        if not data.get("hooks_requested"):
+        for n, entry in data.get("effective", {}).items():
+            source = {
+                "off": "项目已停用",
+                "guidance": "仅指引",
+                "global": "用户级",
+                "project": "项目级",
+            }[entry["source"]]
+            line("info", NAMES[n] + " · " + source)
+        if not data.get("hooks_requested") and not data.get("hook_events"):
             line("skip", "当前没有配置结束钩子")
         events(data)
-        if data.get("levels"):
+        if data.get("levels") and data.get("details"):
             line(
                 "info",
                 "L1 已接入  L2 有本次检查记录  L3 已观察到续做  L4 续做后当前快照通过",
@@ -381,12 +423,23 @@ def report(data):
         "other": "其他",
     }
     state = data["decision"]
-    if not data["files"] and not data["gaps"] and state == "checked":
+    task = data.get("task", {})
+    if task.get("id"):
+        line("info", "任务 " + task["id"] + " · " + task["intent"])
+    if (
+        not data["files"]
+        and not data["gaps"]
+        and not data.get("tests")
+        and state == "checked"
+    ):
         line("info", "没有待验证的文件变更，未启动构建。")
         return
     style = {"checked": "32", "repair": "31", "incomplete": "33", "stale": "33"}.get(
         state, "36"
     )
+    if state == "checked" and task.get("verdict") == "not_applicable":
+        names[state] = "无适用的自动验收"
+        style = "36"
     heading = (
         color(names[state], style)
         + "  ·  "
@@ -394,11 +447,24 @@ def report(data):
         + f"  ·  {data['files']} 个变更文件"
     )
     print("\n  " + heading + "  " + " / ".join(kinds.get(k, k) for k in data["topics"]))
+    if data.get("outside_scope"):
+        line("info", f"本任务范围之外 {data['outside_scope']} 个文件，未纳入达标结论")
+    if data.get("contracts"):
+        for values in data["contracts"][:3]:
+            line(
+                "info",
+                "适用契约 · "
+                + "、".join(k + "=" + v for k, v in values["values"].items()),
+            )
     if state == "plan":
         line("info", data["guidance"])
+        for row in data.get("handbook", []):
+            line("info", row["ref"] + " · " + row["review"])
         tests = data.get("tests")
         if tests:
             if "command" in tests:
+                if tests.get("reason"):
+                    line("info", tests["reason"])
                 line("info", "拟执行 " + " ".join(tests["command"]))
             else:
                 line("warn", tests["missing"])
@@ -430,6 +496,10 @@ def report(data):
             + "  "
             + e.get("location", ""),
         )
+    if state in ("incomplete", "repair", "stale") and data.get("next"):
+        line("warn", data["next"])
+    if data.get("evidence", {}).get("isolated"):
+        line("info", "已使用隔离副本验证当前工程调用方")
     for s in data["gaps"][:5]:
         line("warn", s)
     for s in data["review"][: max(0, 5 - len(data["gaps"]))]:

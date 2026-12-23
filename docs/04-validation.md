@@ -2,7 +2,16 @@
 
 [项目](../README.md) · [交付机制](00-delivery.md) · [客户端适配](03-clients.md)
 
-## 已验证的范围
+## 任务隔离与验证回归
+
+- [离线验收](../tools/acceptance.py)运行 `python3 tools/acceptance.py`。15 个局部对照覆盖敏感变更、日志、数据库与配置边界。输出同时列出 D01–D20 对应的测试入口和业务侧待核实内容。
+- [真实构建](../tools/smoke_impact.py)运行 `python3 tools/smoke_impact.py --assertions`。Maven 双模块旧产物存在时，更名后调用方编译失败，修复后通过。移除断言返回 `incomplete`。本机有 Gradle 和已准备的依赖仓库时，追加仓库目录参数可复验 `UP-TO-DATE` 的定向补跑和强制刷新。
+- [并发与耗时](../tools/benchmark.py)运行 `python3 tools/benchmark.py`。本轮 macOS、8 进程、1,000 个混合事件、200 个会话，核对未发现丢失或串用。每档规划 30 次，单文件中位数 138 ms、p95 为 156 ms，250 文件中位数 339 ms、p95 为 366 ms。耗时与设备和工程相关。
+- Claude Code 和 OpenCode 使用真实客户端、隔离用户目录和本机固定应答。每端 20 次只读期间外部保存均无追加请求，干净对照各 1 次也无追加请求。模拟开发漏验各追加 1 次，固定应答没有修复，均停在 `stalled`。本项检验事件与停止条件。真实模型的自主完成率和 token 需按[三组试点](pilot.md)单独测量。
+
+## 既有客户端与构建回放
+
+以下记录包括较早版本的客户端实测，不能将 CLI 结果直接用于桌面、IDE 或其他版本。
 
 在项目根目录运行。最后一行是可选的 Maven 集成回放，会用本机 Maven 与 JDK 编译临时样例，可能下载依赖。
 

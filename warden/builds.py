@@ -1,19 +1,26 @@
 """Plan bounded project-native tests. No project code runs unless verify --run is used."""
 
+import hashlib
 import os
 import re
 import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import edition
+import impact
 from workspace import SKIP, kind
 
 TEST_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*$")
 REPORT_LIMIT = 12 * 1024 * 1024
+
+
+def public_change(path, old, new):
+    return impact.public_change(path, old, new)
 
 
 def _module(path):
@@ -46,11 +53,11 @@ def _test_sources(root, names):
             yield path.stem, _module(rel), (match[1] + "." if match else "") + path.stem
 
 
-def build_plan(root, files, risky, suites=()):
+def build_plan(root, files, risky, suites=(), public=(), explicit=False):
     items = [
         p for p in files if kind(p) in {"java", "test", "database", "build", "config"}
     ]
-    if not items:
+    if not items and not (explicit and suites):
         return None
     maven = (root / "pom.xml").is_file()
     gradle = any(
@@ -78,7 +85,7 @@ def build_plan(root, files, risky, suites=()):
     if any(not TEST_NAME.fullmatch(s) for s in required):
         raise ValueError("必需测试须为简单类名")
     broad = risky or any(kind(p) in {"build", "database", "config"} for p in items)
-    full = broad
+    full = broad or bool(public)
     candidates = {}
     modules = {_module(n) for n in items}
     for name in items:
@@ -122,6 +129,7 @@ def build_plan(root, files, risky, suites=()):
         # Restrict ordinary multi-module tasks to the reactor subtree and its prerequisites.
         if (
             not broad
+            and not public
             and "." not in modules
             and not suites
             and all(
@@ -140,15 +148,37 @@ def build_plan(root, files, risky, suites=()):
             ]
         args.append("verify" if broad else "test")
     else:
-        args = [executable, "--console=plain", "check" if full else "test"]
-        for test in targets:
-            args += ["--tests", "*" + test]
+        args = [executable, "--console=plain"]
+        if targets and origins:
+            for module in sorted({m for ids in origins.values() for m, _ in ids}):
+                task = (
+                    ":"
+                    + (module.replace("/", ":") + ":" if module != "." else "")
+                    + "test"
+                )
+                args.append(task)
+                for name in targets:
+                    for origin, cls in origins.get(name, []):
+                        if origin == module:
+                            args += ["--tests", cls]
+        else:
+            args.append("check" if full else "test")
+            for test in targets:
+                args += ["--tests", "*" + test]
     return {
         "command": args,
         "scope": "focused" if targets else "modules" if narrowed else "project",
         "origins": origins,
         "required": sorted(required),
         "engine": "maven" if maven else "gradle",
+        **(
+            {
+                "isolate": True,
+                "reason": "公共契约变化，使用无旧产物的完整工程验证调用方",
+            }
+            if public
+            else {}
+        ),
     }
 
 
@@ -237,6 +267,10 @@ def evaluate(paths, required, exit_code, root=None, origins=None):
                 missing.discard(simple)
                 seen.add(key)
                 actual.add(identity)
+                case_id = simple + "." + (case.get("name") or "").split("(")[0]
+                evidence.setdefault("case_ids", []).append(
+                    hashlib.sha256(case_id.encode()).hexdigest()
+                )
     if any(len(ids) > 1 for ids in unbound.values()):
         problems.append("存在同名测试，缺少模块与包名绑定")
     if expected - actual:
@@ -254,8 +288,90 @@ def evaluate(paths, required, exit_code, root=None, origins=None):
     return evidence
 
 
-def execute(root, plan, timeout):
-    args = plan["command"]
+def execute(root, plan, timeout, refresh=False):
+    if plan.get("isolate"):
+        with tempfile.TemporaryDirectory(prefix="java-warden-compile-") as folder:
+            target = Path(folder).resolve() / "project"
+            try:
+                # Do not carry stale compiled consumers or modify the user's outputs.
+                def ignored(directory, names):
+                    private = {
+                        ".java-warden",
+                        ".env",
+                        ".env.local",
+                        ".aws",
+                        ".ssh",
+                        ".codex",
+                        ".claude",
+                        ".kimi",
+                        ".kimi-code",
+                        ".zcode",
+                        ".opencode",
+                        ".agents",
+                    }
+                    skip = {n for n in names if n in SKIP or n in private}
+                    if any(
+                        (Path(directory) / n).is_symlink()
+                        for n in names
+                        if n not in skip
+                    ):
+                        raise ValueError("隔离构建含链接输入，需核实真实构建范围")
+                    return skip
+
+                shutil.copytree(root, target, ignore=ignored)
+            except (OSError, ValueError):
+                return {"problems": ["无法建立无旧产物的隔离构建"], "isolated": False}
+            result = execute(
+                target,
+                {k: v for k, v in plan.items() if k != "isolate"},
+                timeout,
+                refresh,
+            )
+            result["isolated"] = True
+            return result
+    args = list(plan["command"])
+    if refresh and plan.get("engine") == "gradle":
+        args = _gradle_refresh(root, plan, args)
+    return _execute(root, plan, timeout, args, allow_retry=not refresh)
+
+
+def _gradle_refresh(root, plan, args):
+    """Rerun test tasks only, retaining cached prerequisite compilation."""
+    tasks = set()
+    focused = {a for a in args[1:] if a.startswith(":") and a.endswith("test")}
+    for report in reports(root):
+        rel = report.relative_to(root)
+        parts = rel.parts
+        if "build" not in parts:
+            continue
+        index = parts.index("build")
+        if parts[index + 1 : index + 2] != ("test-results",) or len(parts) <= index + 3:
+            continue
+        project, task = parts[:index], parts[index + 2]
+        if all(
+            re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", x) for x in (*project, task)
+        ):
+            candidate = ":" + ":".join((*project, task))
+            if not focused or candidate in focused:
+                tasks.add(candidate)
+    for ids in plan.get("origins", {}).values():
+        for module, _ in ids:
+            tasks.add(
+                ":" + (module.replace("/", ":") + ":" if module != "." else "") + "test"
+            )
+    if not tasks:
+        tasks.add(":test")
+    out = list(args)
+    for task in sorted(tasks):
+        if task in out:
+            out.insert(out.index(task) + 1, "--rerun")
+        else:
+            out.extend([task, "--rerun"])
+    return out
+
+
+def _execute(root, plan, timeout, args, allow_retry):
+    started = time.monotonic()
     if args[0].startswith("./"):
         if not os.access(root / args[0], os.X_OK):
             return {"problems": ["工程包装器没有执行权限"]}
@@ -292,6 +408,35 @@ def execute(root, plan, timeout):
             return {"problems": ["本地验证超时"]}
         changed = [p for p, token in reports(root).items() if before.get(p) != token]
         result = evaluate(changed, plan["required"], code, root, plan.get("origins"))
+        log.seek(0)
+        states = set()
+        for line in log:
+            match = re.search(
+                rb"> Task ([^ ]+) (UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)", line
+            )
+            if match and re.search(rb"(?:^|:)[^:]*[Tt]ests?$", match[1]):
+                states.add(match[2].decode("ascii"))
+        if states:
+            result["task_states"] = sorted(states)
+        if (
+            plan.get("engine") == "gradle"
+            and code == 0
+            and not changed
+            and allow_retry
+            and states & {"UP-TO-DATE", "FROM-CACHE"}
+            and "NO-SOURCE" not in states
+        ):
+            retry = _gradle_refresh(root, plan, args)
+            remaining = timeout - (time.monotonic() - started)
+            if retry != args and remaining > 0:
+                second = _execute(root, plan, remaining, retry, allow_retry=False)
+                second["retried"] = True
+                return second
+        if not changed and plan.get("engine") == "gradle":
+            if "NO-SOURCE" in states:
+                result["problems"].append("目标任务没有可执行测试源")
+            elif states & {"UP-TO-DATE", "FROM-CACHE"}:
+                result["problems"].append("构建工具复用了旧结果，未证明本次测试执行")
         if code:
             log.seek(0)
             # Only pass a small allow-listed diagnostic to the agent, never the build output.

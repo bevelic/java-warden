@@ -7,10 +7,12 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 import clients as hosts
+import components
 import edition
 
 CLIENTS = hosts.SPECS
@@ -62,14 +64,13 @@ def _hash(data):
 
 def _atomic(path, data):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".java-warden-tmp")
-    if temp.exists() or temp.is_symlink():
-        raise ValueError("临时文件冲突 · " + str(temp))
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".java-warden-tmp-")
+    temp = Path(name)
     try:
-        with os.fdopen(
-            os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
-        ) as f:
+        with os.fdopen(fd, "wb") as f:
             f.write(data)
+        if path.is_symlink():
+            raise ValueError("拒绝替换符号链接")
         if path.exists():
             os.chmod(temp, path.stat().st_mode & 0o777)
         os.replace(temp, path)
@@ -246,14 +247,17 @@ def _remove(tx, root, user, product, m, switching=False):
     }
 
 
-def uninstall(root, user=False):
+def uninstall(root, user=False, dry_run=False):
     root = _root(root)
     m = _load(root, user)
     if not m:
         return {"status": "not-installed", "changed": [], "preserved": []}
     tx = Changes()
     result = _remove(tx, root, user, PRODUCT, m)
-    tx.commit()
+    if dry_run:
+        result["status"] = "planned"
+    else:
+        tx.commit()
     return result
 
 
@@ -335,6 +339,8 @@ def install(
     preview=None,
     user=False,
     launcher=None,
+    replace_agents=False,
+    inherit_hooks=False,
 ):
     root = _root(root)
     home = Path.home().resolve()
@@ -351,14 +357,26 @@ def install(
     for (place, scope), m in sorted(other.items()):
         _remove(tx, place, scope, PRODUCT, m, True)
     prior = other.get((root, user))
-    result = _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run)
+    result = _stage(
+        tx,
+        root,
+        user,
+        agents,
+        hooks,
+        overwrite,
+        prior,
+        preview,
+        dry_run,
+        replace_agents,
+        inherit_hooks,
+    )
     if result["status"] == "unavailable":
         return result
     for (place, scope), m in other.items():
         if (place, scope) == (root, user):
             continue
         migrated = _stage(
-            tx, place, scope, ",".join(m["agents"]), m["hooks"], False, m, None, dry_run
+            tx, place, scope, ",".join(m["agents"]), None, False, m, None, dry_run
         )
         if migrated["status"] == "unavailable":
             raise ValueError("无法迁移旧版客户端 · " + str(place))
@@ -370,19 +388,41 @@ def install(
     return result
 
 
-def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
+def _stage(
+    tx,
+    root,
+    user,
+    agents,
+    hooks,
+    overwrite,
+    prior,
+    preview,
+    dry_run,
+    replace_agents=False,
+    inherit_hooks=False,
+):
     previous = None if prior else _load(root, user)
     if previous and previous.get("partial"):
         raise ValueError("上次卸载有冲突，请先检查 doctor 中保留的文件")
     existing = previous or prior
-    clients = discover(root, agents, existing)
+    clients = discover(root, agents, None if replace_agents else existing)
     selected = [
         n
         for n, how in clients.items()
         if how not in ("未选择", "未检测到") and hosts.supported(user, n)
     ]
-    if hooks is None:
-        hooks = existing["hooks"] if existing else user
+    if inherit_hooks and (user or hooks is not None):
+        raise ValueError("--inherit-hooks 仅限项目且不能与 --hooks 或 --no-hooks 同用")
+    mode = (
+        "inherit"
+        if inherit_hooks
+        else ("on" if hooks else "off")
+        if hooks is not None
+        else existing.get("hook_mode", "on" if existing["hooks"] else "off")
+        if existing
+        else ("on" if user else "inherit")
+    )
+    hooks = mode == "on"
     requested = bool(hooks)
     active = [
         n
@@ -402,6 +442,11 @@ def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
         "hooks": bool(active),
         "hook_clients": active,
         "upgrade": bool(existing),
+        "selection": "replace" if replace_agents else "append",
+        "removed_agents": sorted(
+            set((existing or {}).get("agents", [])) - set(selected)
+        ),
+        "hook_mode": mode,
         "scope": "global" if user else "project",
         "edition": hosts.EDITION,
     }
@@ -489,32 +534,20 @@ def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
             _protect_runtime(root)
             add(".java-warden/.gitignore", b"*\n")
     if not user or edition.PROTECTED:
-        for name in (
-            "adapters.py",
-            "clients.py",
-            "opencode.js",
-            "delivery.py",
-            "kilo.js",
-            "terminal.py",
-            "command.py",
-            "standards.py",
-            "handbook.tsv",
-            "edition.py",
-            "builds.py",
-            "checks.py",
-            "engine.py",
-            "warden.py",
-            "workspace.py",
-            "SKILL.md",
-        ):
+        for name in components.RUNTIME:
             src = source / name
             if src.is_symlink():
                 raise ValueError("运行时文件不能是符号链接")
-            if src.is_file():
-                add(
-                    ".java-warden/runtime/" + name,
-                    content if src == skill else src.read_bytes(),
-                )
+            if not src.is_file():
+                raise ValueError("运行时不完整 · " + name)
+            add(
+                ".java-warden/runtime/" + name,
+                content
+                if src == skill
+                else components.frozen()
+                if name == "components.py"
+                else src.read_bytes(),
+            )
     if not user:
         _instructions(selected, read, add, prev_files, guide)
     for name in selected:
@@ -617,6 +650,7 @@ def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
         if rel not in records and not _restore(tx, root, rel, record):
             raise ValueError("无法安全移除已编辑的文件 · " + rel)
     info["hooks"] = bool(active)
+    info["effective"] = effective(root, info, user)
     if preview:
         preview(info)
     manifest = {
@@ -627,6 +661,7 @@ def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
         "hooks": bool(active),
         "hook_clients": active,
         "files": records,
+        "hook_mode": mode,
     }
     dest = manifest_path(root, user)
     if (
@@ -655,7 +690,7 @@ def _stage(tx, root, user, agents, hooks, overwrite, prior, preview, dry_run):
 def _instructions(selected, read, add, prev_files, guide):
     body = (
         "For Java work, read existing project guidance and .java-warden/runtime/SKILL.md first. "
-        f"In trusted projects run `{guide} plan` and before delivery `{guide} verify --run` when builds are authorized. "
+        f"For development in trusted projects use `{guide} plan --intent develop` before edits and `{guide} verify --run --task <id>` when builds are authorized. Preserve any task id supplied by this turn. Keep read-only requests read-only. "
         "Fix issues in scope and verify the final change. Never run untrusted project scripts. Report any missing checks."
     )
     block = BEGIN + "\n" + body + "\n" + END
@@ -717,6 +752,13 @@ def hook_events(root, manifest, user=False):
                         "requests",
                         "snapshot",
                         "progress",
+                        "history",
+                        "task_id",
+                        "verdict",
+                        "intent",
+                        "ambiguous",
+                        "updated_ns",
+                        "would_request",
                         "continued",
                     )
                     if k in observation
@@ -774,10 +816,75 @@ def doctor(root: Path, user=False, project=None):
         "modes": {n: hosts.mode(n) if n in events else "guidance" for n in m["agents"]},
         "scope": "global" if user else "project",
         "edition": hosts.EDITION,
+        "effective": effective(root, m, user, project),
         "agents": m["agents"],
         "files": files,
         "hooks_requested": m["hooks"],
+        "hook_mode": m.get("hook_mode", "on" if m["hooks"] else "off"),
         "runtime_verified": bool(events)
         and all(info.get("paired", False) for info in events.values()),
         "hook_trust": "not-verified",
     }
+
+
+def same_host(a, b):
+    return hosts.REGIONAL.get(a, a) == hosts.REGIONAL.get(b, b)
+
+
+def project_shadows(manifest, client):
+    return (
+        any(same_host(client, n) for n in manifest.get("agents", []))
+        and manifest.get("hook_mode", "off") != "inherit"
+    )
+
+
+def effective(root, manifest, user=False, project=None):
+    """Resolve install source separately from the observed capabilities of a client."""
+    personal = manifest if user else _load(Path.home().resolve(), True) or {}
+    local = (_load(project) or {} if project else {}) if user else manifest
+    out = {}
+    for n in manifest.get("agents", []):
+        if project_shadows(local, n):
+            source = (
+                "project"
+                if any(same_host(n, h) for h in local.get("hook_clients", []))
+                else "off"
+            )
+        elif n in personal.get("hook_clients", []):
+            source = "global"
+        else:
+            source = "guidance"
+        out[n] = {
+            "source": source,
+            "mode": hosts.mode(n) if source in ("project", "global") else "guidance",
+        }
+    return out
+
+
+def detach(root, agents, user=False, dry_run=False):
+    """Reconcile shared hooks and instructions in a single installation transaction."""
+    root = _root(root)
+    m = _load(root, user)
+    if not m:
+        return {"status": "not-installed", "agents": []}
+    if agents == "auto" or m["edition"] != hosts.EDITION:
+        raise ValueError("请在原安装范围显式指定要移除的客户端")
+    requested = {n for n, how in discover(root, agents, None).items() if how == "指定"}
+    if not requested or not requested.issubset(m["agents"]):
+        raise ValueError("指定客户端未在本范围接入")
+    remaining = [n for n in m["agents"] if n not in requested]
+    tx = Changes()
+    if remaining:
+        result = _stage(
+            tx, root, user, ",".join(remaining), None, False, None, None, dry_run, True
+        )
+        result["status"] = "planned" if dry_run else "uninstalled"
+        result["preserved"] = []
+    else:
+        result = _remove(tx, root, user, PRODUCT, m)
+        if dry_run:
+            result["status"] = "planned"
+        result["removed_agents"] = sorted(requested)
+    if not dry_run:
+        tx.commit()
+    return result

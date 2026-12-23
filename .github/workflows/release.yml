@@ -43,6 +43,7 @@ jobs:
       - name: Check the shared runtime and distribution boundary
         run: |
           PYTHONPATH=warden python3 -m unittest discover -s tests -q
+          python3 tools/acceptance.py
           node tests/kilo.mjs
           sh -n install.sh
           git ls-files --error-unmatch distribution/rules.sealed

@@ -15,7 +15,9 @@ import clients
 import command
 import edition
 import engine
+import registry
 import standards
+import tasks
 import terminal
 import workspace as ws
 from delivery import assess_delivery, hook
@@ -98,7 +100,24 @@ def parser():
             p.add_argument(
                 "--cli-only", action="store_true", help="只管理用户的 warden 命令"
             )
+        if name == "uninstall":
+            p.add_argument("--agents", help="仅移除指定客户端，多个用逗号分隔")
+            p.add_argument("--dry-run", action="store_true", help="预览客户端移除操作")
+        if name == "doctor":
+            p.add_argument(
+                "--details", action="store_true", help="显示接入层级与历史记录"
+            )
         if name == "install":
+            p.add_argument(
+                "--replace-agents",
+                action="store_true",
+                help="用选择的客户端替换当前范围名单，默认追加",
+            )
+            p.add_argument(
+                "--inherit-hooks",
+                action="store_true",
+                help="项目继承用户级钩子，不重复写入",
+            )
             p.add_argument(
                 "--agents",
                 default="auto",
@@ -132,6 +151,27 @@ def parser():
             p.add_argument("--dry-run", action="store_true", help="只预览变更，不写入")
         if name in ("install", "configure"):
             p.add_argument(
+                "--proof",
+                action="append",
+                default=[],
+                metavar="KEY=Test.method",
+                help="契约涉及的文件变化时要求该行为测试实际通过，按项目设置",
+            )
+            p.add_argument(
+                "--contract",
+                action="append",
+                default=[],
+                metavar="KEY=VALUE",
+                help="设置明确的项目契约，可重复",
+            )
+            p.add_argument(
+                "--delivery", choices=["auto", "observe"], help="仅观察或按缺口自动补验"
+            )
+            p.add_argument("--module", help="只为指定模块配置契约")
+            p.add_argument(
+                "--clear-contracts", action="store_true", help="清除当前层级的契约选项"
+            )
+            p.add_argument(
                 "--profile", choices=list(engine.PROFILES), help="选择项目策略"
             )
             p.add_argument(
@@ -148,6 +188,9 @@ def parser():
             )
         if name == "rules":
             p.add_argument(
+                "--contracts", action="store_true", help="查看项目可选契约与验证方法"
+            )
+            p.add_argument(
                 "query",
                 nargs="?",
                 default="",
@@ -157,6 +200,28 @@ def parser():
                 "--strength", choices=("强制", "推荐", "参考"), help="只看所选条款强度"
             )
             p.add_argument("--all", action="store_true", help="展开所有检索结果")
+        if name in ("plan", "verify"):
+            p.add_argument(
+                "--intent",
+                choices=tasks.INTENTS,
+                help="任务类型。develop 需在修改前建立基线，verify 检查已有改动",
+            )
+            p.add_argument(
+                "--staged", action="store_true", help="单独核对暂存区，不执行构建"
+            )
+            p.add_argument("--task", help="使用本地任务编号延续同一范围和基线")
+            p.add_argument(
+                "--path",
+                action="append",
+                default=[],
+                help="明确目标文件或目录，相对于工程根目录，可重复",
+            )
+            p.add_argument(
+                "--expect",
+                action="append",
+                default=[],
+                help="必验行为，采用 测试类.方法，可重复",
+            )
         if name == "plan":
             p.add_argument(
                 "--focus", choices=list(engine.FOCUS), action="append", default=[]
@@ -190,10 +255,7 @@ def _global_hook(args, home, payload):
     if args.client not in enabled.get("hook_clients", []):
         return {}
     local = adapters._load(root) or {}
-    if any(
-        clients.REGIONAL.get(n, n) == clients.REGIONAL.get(args.client, args.client)
-        for n in local.get("agents", [])
-    ):
+    if adapters.project_shadows(local, args.client):
         return {}
     return hook(root, args.event, args.client, payload, True)
 
@@ -221,6 +283,43 @@ def _policy(root, args):
         not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", c) for c in selected["require"]
     ):
         raise ValueError("只接受简单测试类名")
+    if args.proof:
+        if args.module:
+            raise ValueError("--proof 为项目级行为要求，请单独设置模块选项")
+        proofs = selected.setdefault("proofs", {})
+        for pair in args.proof:
+            k, _, name = pair.partition("=")
+            if k not in registry.CONTRACTS or k in (
+                "protected_branches",
+                "history_rewrite",
+                "change_size",
+            ):
+                raise ValueError("此契约不支持行为用例")
+            proofs[k] = engine.requirements([*proofs.get(k, []), name])
+    if args.delivery:
+        selected["delivery"] = args.delivery
+    if args.module and not (args.contract or args.clear_contracts):
+        raise ValueError("--module 需与 --contract 或 --clear-contracts 一起使用")
+    if args.contract or args.clear_contracts:
+        selected["schema"] = 2
+        target = selected
+        if args.module:
+            path = tasks.selection([args.module])[0]
+            modules = selected.setdefault("modules", [])
+            target = next((m for m in modules if m.get("path") == path), None)
+            if target is None:
+                target = {"path": path}
+                modules.append(target)
+        settings = {} if args.clear_contracts else target.get("contracts", {}).copy()
+        for pair in args.contract:
+            k, sep, v = pair.partition("=")
+            if not sep:
+                raise ValueError("项目契约使用 KEY=VALUE")
+            settings[k] = v
+        target["contracts"] = registry.validate_contracts(settings)
+        registry.scoped_contracts(selected)
+    if args.clear_contracts and not args.module:
+        selected.pop("proofs", None)
     return selected
 
 
@@ -240,7 +339,12 @@ def _install(root, args, packaged):
         if not choice:
             return None
         args.agents = choice
-        if args.hooks is None and set(choice.split(",")) & set(clients.HOOKS):
+        args.replace_agents = True
+        if (
+            not args.inherit_hooks
+            and args.hooks is None
+            and set(choice.split(",")) & set(clients.HOOKS)
+        ):
             args.hooks = terminal.ask("启用自动钩子？[Y/n]").lower() in ("", "y", "yes")
     if not args.json:
         terminal.header(
@@ -265,6 +369,8 @@ def _install(root, args, packaged):
             preview=preview,
             user=args.user,
             launcher=launcher,
+            replace_agents=args.replace_agents,
+            inherit_hooks=args.inherit_hooks,
         )
 
     result = apply(
@@ -378,6 +484,8 @@ def main():
         only = args.cli_only or (
             not user and not remove and root == home and packaged and not args.no_cli
         )
+        if remove and only and args.agents:
+            raise ValueError("--agents 不能与 --cli-only 同用")
         if only:
             if getattr(args, "no_cli", False) or (edition.PROTECTED and not remove):
                 raise ValueError(
@@ -424,6 +532,22 @@ def main():
         )
         return clients.respond(args.client, output)
     if args.action == "rules":
+        if args.contracts:
+            if args.json:
+                print(json.dumps(registry.CONTRACTS, ensure_ascii=False))
+            else:
+                terminal.header("可选项目契约")
+                for name, spec in registry.CONTRACTS.items():
+                    terminal.line(
+                        "info",
+                        name
+                        + " · "
+                        + spec["title"]
+                        + " · "
+                        + " / ".join(spec["choices"]),
+                    )
+                    terminal.line("skip", spec["review"])
+            return 0
         rows = standards.reviews(args.query, args.strength)
         extra = sorted(
             r
@@ -438,6 +562,11 @@ def main():
                     {
                         "handbook": rows,
                         "other_rules": extra,
+                        "details": [
+                            registry.rule(r)
+                            for r in sorted(checks.RULES)
+                            if args.query and args.query.casefold() in r.casefold()
+                        ],
                         "edition": clients.EDITION,
                     },
                     ensure_ascii=False,
@@ -445,6 +574,10 @@ def main():
             )
         else:
             terminal.rules(rows, extra, args.all, args.query)
+            if args.query.upper() in checks.RULES:
+                item = registry.rule(args.query.upper())
+                for field in ("reason", "applies", "fix", "validate"):
+                    terminal.line("info", item[field])
         return 0
     if not user and args.action not in ("doctor", "uninstall"):
         if root in (home, Path(root.anchor)):
@@ -457,16 +590,26 @@ def main():
             )
     code = 0
     if args.action in ("plan", "verify"):
+        options = {
+            "staged": args.staged,
+            "task_id": args.task,
+            "intent": args.intent,
+            "paths": args.path,
+            "expect": args.expect,
+        }
         if args.action == "plan":
-            result, code = engine.verify(root, planning=True)
-            result["handbook"] = standards.selected(args.focus)
+            result, code = engine.verify(
+                root, planning=True, focus=args.focus, **options
+            )
             result["guidance"] += "".join(
                 " " + engine.FOCUS[item] for item in dict.fromkeys(args.focus)
             )
         else:
             if not 1 <= args.timeout <= 3600:
                 raise ValueError("超时应在 1–3600 秒之间")
-            result, code = engine.verify(root, args.run, args.timeout, args.refresh)
+            result, code = engine.verify(
+                root, args.run, args.timeout, args.refresh, **options
+            )
     elif args.action in ("install", "configure"):
         custom = (
             args.action == "configure"
@@ -475,6 +618,11 @@ def main():
             or args.require
             or args.clear_blocks
             or args.clear_requirements
+            or args.proof
+            or args.delivery
+            or args.contract
+            or args.module
+            or args.clear_contracts
         )
         if user and custom:
             raise ValueError("请在具体工程中用 warden configure 设置项目策略")
@@ -525,7 +673,20 @@ def main():
             return 0
         else:
             result = adapters.doctor(root)
+        if result.get("scope") == "project" and result.get("hook_mode") == "inherit":
+            personal = adapters.doctor(home, True, root)
+            inherited = {
+                k: v
+                for k, v in personal.get("hook_events", {}).items()
+                if k in result["agents"]
+            }
+            result["hook_events"].update(inherited)
+            result["modes"].update({k: clients.mode(k) for k in inherited})
+            result["runtime_verified"] = bool(inherited) and all(
+                e.get("paired") for e in inherited.values()
+            )
         assess_delivery(result, project if result.get("scope") == "global" else root)
+        result["details"] = args.details
         if result["status"] != "installed":
             code = 2
         if result.get("scope") != "global" or project:
@@ -533,16 +694,28 @@ def main():
                 "profile": edition.PROFILE
             }
     else:
-        result = adapters.uninstall(root, user)
+        result = (
+            adapters.detach(root, args.agents, user, args.dry_run)
+            if args.agents
+            else adapters.uninstall(root, user, args.dry_run)
+        )
         if result["status"] == "partial":
             code = 2
-        elif not user and result["status"] == "uninstalled":
+        elif (
+            not user and result["status"] == "uninstalled" and not result.get("agents")
+        ):
             state = adapters.state_dir(root)
             for file in [
                 state / "policy.json",
                 state / "last.json",
                 *state.glob("session-*.json"),
                 *state.glob("observed-*.json"),
+                *(
+                    p
+                    for prefix in ("static-", "receipt-", "run-", "task-")
+                    for p in state.glob(prefix + "*.json")
+                ),
+                state / "cleanup.json",
             ]:
                 file.unlink(missing_ok=True)
     result.setdefault("edition", clients.EDITION)

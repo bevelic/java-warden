@@ -65,6 +65,7 @@ export default {
           JSON.stringify({
             session_id: sid,
             task_id: task.id,
+            prompt: task.prompt,
             stop_hook_active: task.count > 0,
             cwd: directory,
             hook_event_name: phase === "start" ? "SessionStart" : "Stop",
@@ -99,6 +100,7 @@ export default {
         if (!response.data || response.data.parentID) return;
         const task = {
           id: input.messageID || output.message?.id,
+          prompt: output.parts?.find((part) => part.type === "text" && !part.synthetic)?.text?.slice(0, 6000),
           count: 0,
           complete: false,
           busy: false,
@@ -106,6 +108,7 @@ export default {
         if (!task.id) return;
         tasks.set(sid, task);
         const result = await call("start", sid, task);
+        delete task.prompt;
         if (tasks.get(sid) !== task) return;
         const text = result.hookSpecificOutput?.additionalContext;
         if (

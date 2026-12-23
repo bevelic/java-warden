@@ -70,6 +70,7 @@ def smoke(directory):
             json.dumps(
                 {
                     "session_id": "test",
+                    "prompt": "fix the price comparison",
                     "cwd": str(project),
                     "hook_event_name": "SessionStart"
                     if args[-1] == "start"

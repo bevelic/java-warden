@@ -8,6 +8,7 @@ export default {
     if (!ctx.location?.directory || !ctx.session?.hook || !ctx.session?.synthetic) return;
     const cwd = ctx.location.directory;
     const begun = new Map();
+    const incoming = new Map();
     const busy = new Set();
     const continuations = new Map();
     const epochs = new Map();
@@ -34,10 +35,11 @@ export default {
           try { done(JSON.parse(output)); } catch { done({}); }
         });
         child.stdin.on('error', () => {});
-        child.stdin.end(JSON.stringify({ session_id: sid, cwd, stop_hook_active: (continuations.get(sid) || 0) > 0, hook_event_name: event === 'start' ? 'SessionStart' : 'Stop' }));
+        child.stdin.end(JSON.stringify({ session_id: sid, ...incoming.get(sid), cwd, stop_hook_active: (continuations.get(sid) || 0) > 0, hook_event_name: event === 'start' ? 'SessionStart' : 'Stop' }));
       });
     }
     await ctx.session.hook('prompt', (event) => {
+      incoming.set(event.sessionID, {task_id: event.messageID, prompt: event.prompt?.text?.slice(0, 6000)});
       epochs.set(event.sessionID, (epochs.get(event.sessionID) || 0) + 1);
       continuations.delete(event.sessionID);
       begun.delete(event.sessionID);
@@ -46,6 +48,8 @@ export default {
     await ctx.session.hook('context', async (event) => {
       if (!begun.has(event.sessionID)) begun.set(event.sessionID, call('start', event.sessionID));
       const result = await begun.get(event.sessionID);
+      const current = incoming.get(event.sessionID);
+      if (current) delete current.prompt;
       const text = result.hookSpecificOutput?.additionalContext;
       if (text && Array.isArray(event.system) && !event.system.some(part => part.text === text)) {
         event.system.push({ type: 'text', text });

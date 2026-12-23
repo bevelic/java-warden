@@ -110,7 +110,7 @@ class Workflow(unittest.TestCase):
         )
 
     def test_hook_reentry(self):
-        event = {"session_id": "abc"}
+        event = {"session_id": "abc", "prompt": "fix the price"}
         warden.hook(self.root, "start", "codex", event)
         self.assertEqual(warden.hook(self.root, "stop", "codex", event), {})
         self.add("Sample.java", "class Sample {}")

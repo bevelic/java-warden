@@ -208,6 +208,7 @@ class TerminalIntegration(unittest.TestCase):
         def hook(event, sid="fixture", cwd=None):
             payload = {
                 "session_id": sid,
+                "prompt": "fix the price",
                 "hook_event_name": "SessionStart" if event == "start" else "Stop",
                 "cwd": str(cwd or self.project),
             }
@@ -380,6 +381,7 @@ class TerminalIntegration(unittest.TestCase):
                     input=json.dumps(
                         {
                             "session_id": "demo",
+                            "prompt": "modify Price",
                             "cwd": str(cwd),
                             "hook_event_name": "SessionStart"
                             if event == "start"
@@ -471,6 +473,7 @@ class TerminalIntegration(unittest.TestCase):
                     payload = {"cwd": str(self.project), "sessionId": "f"}
                 elif name == "gemini" and event == "stop":
                     payload["hook_event_name"] = "AfterAgent"
+                payload["prompt"] = "modify the application"
                 if event == "stop":
                     (self.project / "App.java").write_text("// " + name)
                 value = self.runcli(
@@ -560,6 +563,57 @@ class TerminalIntegration(unittest.TestCase):
         )
         for f in (self.project / ".codex/hooks.json", self.home / ".codex/hooks.json"):
             self.assertEqual(len(json.loads(f.read_text())["hooks"]["Stop"]), 1)
+
+    def test_targeted_install_removal_and_inheritance(self):
+        self.jsoncli("install", "--global", "--agents", "codex")
+        data = self.jsoncli("install", "--agents", "codex,claude")
+        self.assertEqual(data["effective"]["codex"]["source"], "global")
+        self.assertEqual(data["effective"]["claude"]["source"], "guidance")
+        self.assertEqual(
+            self.jsoncli("install", "--agents", "codex", "--no-hooks")["effective"][
+                "codex"
+            ]["source"],
+            "off",
+        )
+        self.assertEqual(
+            self.jsoncli("install", "--agents", "codex", "--inherit-hooks")[
+                "hook_mode"
+            ],
+            "inherit",
+        )
+        self.assertEqual(self.jsoncli("uninstall", "--dry-run")["status"], "planned")
+        data = self.jsoncli("uninstall", "--agents", "claude", "--dry-run")
+        self.assertEqual(data["removed_agents"], ["claude"])
+        self.assertTrue((self.project / "CLAUDE.md").exists())
+        self.jsoncli("uninstall", "--agents", "claude")
+        self.assertFalse((self.project / "CLAUDE.md").exists())
+        self.assertEqual(self.jsoncli("doctor")["agents"], ["codex"])
+        self.jsoncli("install", "--agents", "claude", "--replace-agents")
+        self.assertEqual(self.jsoncli("doctor")["agents"], ["claude"])
+        self.assertEqual(self.jsoncli("doctor", "--global")["agents"], ["codex"])
+
+    def test_cli_task_and_contracts(self):
+        self.install()
+        self.assertEqual(len(self.jsoncli("rules", "--contracts")), 13)
+        self.assertTrue(
+            self.jsoncli("rules", "TEST.ASSERTION_REMOVED")["details"][0]["reason"]
+        )
+        self.jsoncli(
+            "configure", "--module", "api", "--contract", "audit_time_fields=at"
+        )
+        self.jsoncli("configure", "--delivery", "observe")
+        rec = self.jsoncli("plan", "--intent", "develop", "--path", "api")
+        self.assertTrue(rec["task"]["id"])
+        (self.project / "api").mkdir()
+        (self.project / "api/new.sql").write_text(
+            "create table msg(gmt_create datetime);"
+        )
+        rec = self.jsoncli("verify", "--task", rec["task"]["id"], code=2)
+        self.assertIn("审计时间字段", str(rec["gaps"]))
+        self.assertIn("contracts", rec)
+        self.assertEqual(
+            self.jsoncli("doctor", "--details")["policy"]["delivery"], "observe"
+        )
 
 
 if __name__ == "__main__":

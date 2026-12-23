@@ -125,6 +125,7 @@ class ClientProtocols(unittest.TestCase):
                         "cwd": str(self.project),
                         "hook_event_name": event,
                         "invocationNum": 0,
+                        "prompt": "fix Example",
                         "status": "completed",
                         **payload,
                     }
@@ -265,6 +266,7 @@ class ClientProtocols(unittest.TestCase):
             {
                 "cwd": str(self.project),
                 "session_id": "x",
+                "prompt": "fix Price",
                 "hook_event_name": delivery.EVENTS[phase],
                 **kwargs,
             },

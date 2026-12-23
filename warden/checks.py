@@ -46,6 +46,9 @@ RULES = (
         "JAVA.QUERY.GET_OPTIONAL",
         "TEST.CLASS_SUFFIX",
         "TEST.DISABLED",
+        "TEST.ASSERTION_REMOVED",
+        "TEST.EXPECTATION_CHANGED",
+        "TEST.SELECTION_WEAKENED",
     }
 )
 
@@ -84,14 +87,17 @@ def check(path, content, profile="general"):
             }
         )
 
-    def matches(rule, expression, message, source=code, flags=0, level="warn"):
-        for m in re.finditer(expression, source, flags):
+    def matches(rule, expression, message, source=None, flags=0, level="warn"):
+        for m in re.finditer(expression, code if source is None else source, flags):
             emit(rule, m.start(), message, level)
 
     if edition.PROTECTED:
         edition.inspect(path, content, code, _mask(content, strings=False), emit)
-    if suffix == ".java":
-        standards.java(str(path), content, code, _mask(content, strings=False), emit)
+    if suffix in (".java", ".kt", ".kts"):
+        if suffix == ".java":
+            standards.java(
+                str(path), content, code, _mask(content, strings=False), emit
+            )
         matches(
             "JAVA.API.ENTITY_BINDING",
             r"@RequestBody(?:\s*\([^)]*\))?\s+(?:@Valid\s+)?[\w.]+Entity\s+\w+",
@@ -241,8 +247,10 @@ def check(path, content, profile="general"):
                     )
                 if is_query or is_write or is_app:
                     for n in re.finditer(
-                        r"\b\w+(?:Repository|Mapper)\s+\w+\s*[;,)]", body
+                        r"\b(\w+(?:Repository|Mapper))\s+\w+\s*[;,)]", body
                     ):
+                        if _conversion_mapper(n[1], code):
+                            continue
                         emit(
                             "JAVA.ARCH.PERSISTENCE_BOUNDARY",
                             m.end() + n.start(),
@@ -271,14 +279,27 @@ def check(path, content, profile="general"):
                 m.start(),
                 "发现被停用的测试，请确认本次必需用例实际执行，不能以跳过结果作为证据",
             )
-    if suffix in (".ts", ".tsx", ".js", ".jsx"):
+    if suffix == ".vue":
+        # Keep original positions while excluding templates and styles.
+        pieces = list(code)
+        spans = [
+            m.span(1)
+            for m in re.finditer(
+                r"<script\b[^>]*>([\s\S]*?)</script\s*>", content, re.IGNORECASE
+            )
+        ]
+        for index, char in enumerate(pieces):
+            if not any(start <= index < end for start, end in spans):
+                pieces[index] = "\n" if char == "\n" else " "
+        code = "".join(pieces)
+    if suffix in (".ts", ".tsx", ".js", ".jsx", ".vue"):
         matches(
             "FRONTEND.DEBUGGER",
             r"\bdebugger\s*;",
             "移除调试断点并复验相关行为",
             level="error",
         )
-        if suffix in (".ts", ".tsx"):
+        if suffix in (".ts", ".tsx", ".vue"):
             matches(
                 "FRONTEND.EXPLICIT_ANY",
                 r"(?::|\bas)\s*any\b",
@@ -370,3 +391,108 @@ def _close_paren(code, start):
 def _xml_offset(content, name):
     m = re.search(r"<(?:\w+:)?" + re.escape(name) + r"\b", content)
     return m.start() if m else 0
+
+
+def _conversion_mapper(name, code):
+    """Only positively identified conversion namespaces avoid persistence hints."""
+    imports = re.findall(r"\bimport\s+([\w.]+)\s*;", code)
+    return any(
+        value.rsplit(".", 1)[-1] == name
+        and re.search(
+            r"(?:^|\.)(?:mapping|transform|converter|conversion|mapstruct)(?:\.|$)",
+            value,
+            re.IGNORECASE,
+        )
+        for value in imports
+    )
+
+
+def _assertions(text):
+    """A bounded syntactic comparison. Unknown helper semantics stay unproven."""
+    code = _mask(text)
+    literal = _mask(text, strings=False)
+    result = []
+    for m in re.finditer(r"\b(assert\w*|verify|expect|fail|should\w*)\s*\(", code):
+        end = _close_paren(code, m.end() - 1)
+        if end is None:
+            continue
+        raw = literal[m.end() : end]
+        name = m[1]
+        if name in ("assertThat", "expect", "verify"):
+            # Fluent terminal operations are part of the assertion, not just
+            # the asserted receiver. Keep literal expected values intact.
+            terminal = literal.find(";", end)
+            if terminal >= 0:
+                raw += literal[end + 1 : terminal]
+        args = re.sub(
+            r'"(?:\\.|[^"\\])*"|\s+',
+            lambda token: token[0] if token[0].startswith(chr(34)) else "",
+            raw,
+        )
+        # Known equivalent JUnit forms. No arbitrary helper is assumed equivalent.
+        if name == "assertEquals" and args.startswith("true,"):
+            name, args = "assertTrue", args[5:]
+        elif name == "assertEquals" and args.startswith("false,"):
+            name, args = "assertFalse", args[6:]
+        result.append((name, args))
+    return result
+
+
+def regressions(path, old, new):
+    """Compare verification strength with the task baseline, using no executable input."""
+    if old == new or not old:
+        return []
+    findings = []
+
+    def emit(key, message):
+        findings.append({"id": key, "line": 1, "level": "error", "message": message})
+
+    suffix = PurePath(path).suffix.lower()
+    is_test = (
+        "/test/" in "/" + str(path)
+        or bool(
+            re.search(r"(?:Test|Tests|Spec)\.(?:java|kt|kts|js|ts|tsx)$", str(path))
+        )
+        or bool(re.search(r"@(?:Test|ParameterizedTest)\b", _mask(old)))
+    )
+    if is_test and suffix in (".java", ".kt", ".kts", ".js", ".ts", ".tsx"):
+        before, after = _assertions(old), _assertions(new)
+        if len(after) < len(before):
+            emit(
+                "TEST.ASSERTION_REMOVED",
+                "关键断言数量减少，请恢复或提供独立可复核的等效覆盖，不能据此宣称任务达标",
+            )
+        elif before and sorted(before) != sorted(after):
+            # Added assertions preserve all original obligations.
+            from collections import Counter
+
+            if Counter(before) - Counter(after):
+                emit(
+                    "TEST.EXPECTATION_CHANGED",
+                    "原测试的预期或被测表达式改变，请独立证明新预期符合需求并保留旧契约的必要回归",
+                )
+        old_code, new_code = _mask(old), _mask(new)
+        disabled = (
+            r"@(?:Disabled|Ignore)\b|\b(?:it|test|describe)\s*\.\s*(?:skip|todo)\s*\("
+        )
+        if len(re.findall(disabled, new_code)) > len(re.findall(disabled, old_code)):
+            emit(
+                "TEST.SELECTION_WEAKENED",
+                "新增测试停用或跳过，请证明必要行为由实际执行的替代用例覆盖",
+            )
+    if PurePath(path).name == "pom.xml" or suffix in (".gradle", ".kts"):
+        # Literal-bearing, comment-free comparisons retain actual selection values.
+        before, after = _mask(old, False), _mask(new, False)
+        selection = r"<(?:exclude|excludedGroups|groups|includes|excludes)\b[\s\S]*?</(?:exclude|excludedGroups|groups|includes|excludes)>|\b(?:excludeTestsMatching|includeTestsMatching|exclude|include|enabled|ignoreFailures|failOnNoMatchingTests)\b[^\n;]*"
+        from collections import Counter
+
+        normalize = lambda value: re.sub(r"\s+", "", value)
+        added = Counter(map(normalize, re.findall(selection, after))) - Counter(
+            map(normalize, re.findall(selection, before))
+        )
+        if added:
+            emit(
+                "TEST.SELECTION_WEAKENED",
+                "测试选择或失败处理配置改变，请证明原必要用例仍执行且失败会导致验收失败",
+            )
+    return findings

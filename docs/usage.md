@@ -5,7 +5,7 @@
 ## 安装范围
 
 - `warden install --global` 给当前用户接入所有已检测到的适用客户端。`warden install --global -i` 支持选择客户端、钩子和最终确认。`--no-hooks` 保留 Skill，`--dry-run` 只看计划。
-- `warden install --project . --hooks` 给一个可信项目添加指令和工具。该项目已经接入的客户端由项目配置接管，避免与用户钩子重复处理。`warden configure` 继续按工程保存策略。
+- `warden install --project . --hooks` 给一个可信项目添加指令和工具。新项目默认继承已有用户钩子，显式启用或关闭会覆盖对应客户端的用户钩子。`warden configure` 继续按工程保存策略。
 - `warden uninstall --global` 移除用户接入。`warden uninstall` 只移除当前项目接入。最后可用 `warden uninstall --cli-only` 移除命令。用户接入存在时不能单独删除命令。
 
 ## 只装命令，再选接入方式
@@ -28,7 +28,7 @@ warden --version
 
 Windows 原生入口使用 `warden.cmd`，提供命令和 Skill。自动钩子请在 WSL 的项目和工具环境中单独配置。不要在 Windows 和 WSL 交替管理同一工作树。Linux、WSL 和 macOS 原生钩子要求宿主的 PATH 可运行 `python3`。
 
-进入项目后选一种接入方式。`warden install -i` 支持终端交互，`--agents auto` 跳过未检测到的客户端。指定 `--agents codex,claude` 可以添加客户端。重复安装保留已接入项和原钩子开关，`--no-hooks` 移除本工具管理的钩子。需要删减客户端时先卸载该项目再选择。
+进入项目后选一种接入方式。`warden install -i` 支持终端交互，`--agents auto` 跳过未检测到的客户端。指定 `--agents codex,claude` 可以添加客户端。重复安装保留已接入项和原钩子开关，`--no-hooks` 移除本工具管理的钩子。用 `--replace-agents` 替换名单，交互安装的确认名单也按替换处理。`warden uninstall --agents claude --dry-run` 预览单端移除，去掉 `--dry-run` 后执行。`--inherit-hooks` 让项目继承已有用户钩子。
 
 - 预览用 `warden install --dry-run --hooks`。`--overwrite` 对外部改过的受管内容先做本机备份。已有的其他钩子和标记块以外的指令继续保留。冲突标记或来源未知的同名文件会停止安装。
 - 更新命令请重新执行上方下载脚本。再从已单独接入的项目内运行 `warden install` 更新项目运行时。只重复执行本机命令时使用当前命令已有的版本。
@@ -72,6 +72,24 @@ warden verify --run
 | incomplete / stale · 2 | 证据不足或验证期间输入变化。先查原因，禁止声称通过 |
 | 错误 · 3 | 运行环境、配置或文件异常。排除后再验。参数语法错误由 argparse 返回 2 |
 
+## 延续同一任务
+
+```sh
+warden plan --intent develop --path core --path billing --focus api
+# 将 TASK 换成上一步返回的 16 位任务编号
+warden verify --task "$TASK" --run --expect PriceTest.inclusive
+warden verify --staged
+warden doctor --details
+```
+
+开发从修改前的快照开始。指定 `--task` 后，期间的提交仍按起点核对，发生分支历史重写时需要重新确认。`--path` 可重复，路径相对工程根目录，绑定后新增选区采用并集。并行任务明确声明相同文件时先处理重叠。没有可靠写入事件时，工具无法仅靠差异分辨每一行的作者。任务可在 24 小时内续用，同会话新任务会关闭旧任务。
+
+`--intent verify` 核验已有修改。只读评审用 `review` 或直接阅读，文档用 `docs`，普通问答用 `read`。只读意图不会启动构建。未识别任务只观察。`--expect` 可重复，绑定普通测试类和方法名，缺少对应报告时不会报通过。参数化、动态或自定义名称需要独立核实。`--staged` 单独读取索引，不切换分支、不暂存文件，代码的行为证明保持未完成。
+
+`warden configure --delivery observe` 只记录潜在补验需求，`hook_events` 的 `would_request` 供本地对照。`warden configure --delivery auto` 恢复适用客户端的有界补验。两种方式都保留 `verify` 主动检查。
+
+脚本读取 `--json` 时，`decision` 表示检查执行结果，`coverage` 列出范围和证据，`task.verdict` 区分 `ready`、`needs_work`、`blocked`、`not_applicable`。只交付已证实的部分。`review` 项需要结合业务判断，`delivery` 相关诊断用于排查客户端有没有续做，不能用来证明业务正确。构建证据的五分钟有效期从实际检查计时，命中缓存不会延长有效期。
+
 ## 绑定项目约定
 
 默认 `general`。按项目可选择 `layered` 关注分层及查询契约，或 `modular` 关注枚举、持久层与测试命名。一个工作区选一个策略。示例将该项目确认的两条要求升级为阻断，并指定必须实际运行的回归类。测试类名仅为示例。
@@ -82,6 +100,16 @@ python3 .java-warden/runtime/warden.py configure --profile layered \
 ```
 
 `--block` 和 `--require` 可重复且累加，也能在安装时使用。显式 `--clear-blocks` 或 `--clear-requirements` 才会清空对应自定义清单。切换策略前确认规则在新策略下仍适用。策略调整需项目所有者授权，Agent 不得以修改策略绕过失败。
+
+例如，工程采用 `created_at` 和 `updated_at`，`api` 模块约定 `get` 必有、`find` 可缺。以下命令还把“账号缺失”绑定到实际测试。请先确认项目使用这些约定和用例名。
+
+```sh
+warden configure --contract audit_time_fields=at
+warden configure --module api --contract single_lookup=get_required_find_optional
+warden configure --proof single_lookup=AccountTest.missing
+```
+
+更具体的模块选项优先。`--proof` 在项目层设置，相关变更命中已选契约时才要求提供该方法的执行证据。`warden configure --module api --clear-contracts` 恢复该模块的继承，`warden configure --clear-contracts` 清空项目层选项和行为用例，保留模块覆盖。分支保护、改动规模和历史重写留给团队流程核实。
 
 [检查清单](07-rules.md)标明适用条件与局限。默认阻断直接记录指定凭据变量、POM 语法错误和显式调试断点。其他匹配由 Agent 结合上下文判断。前端目前只有局部静态检测，须另外核对工程 lint、类型与接口契约。Java 文本匹配不能证明真实依赖图、鉴权或运行时脱敏。未找到行为对应测试时，全套构建通过也不能证明需求已满足。
 

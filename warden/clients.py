@@ -541,7 +541,7 @@ def normalize(name, phase, payload):
     if name == "kimi":
         # UserPromptSubmit.prompt_id and Stop.turn_id are different namespaces.
         payload["task_id"] = None
-    if phase == "prompt":
+    if phase in ("start", "prompt"):
         payload["prompt"] = (
             p.get("prompt") or p.get("lastUserInput") or p.get("userPrompt") or ""
         )

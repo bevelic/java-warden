@@ -6,7 +6,7 @@
 
 ## 18 个适配目标
 
-表中路径按「项目 / 用户」排列，用户路径相对主目录。两个范围路径相同时只写一次。路径指向自动化配置，Skill 另行安装。项目模式需要 `--hooks`，用户模式默认启用。表中协议说明适用于 macOS、Linux 和 WSL 的本地客户端。Windows 原生提供命令、指令和 Skill，未写入 Shell 钩子。
+表中路径按「项目 / 用户」排列，用户路径相对主目录。两个范围路径相同时只写一次。路径指向自动化配置，Skill 另行安装。项目默认继承用户钩子。使用 `--hooks` 或 `--no-hooks` 显式覆盖，`--inherit-hooks` 恢复继承。用户模式默认启用。表中协议说明适用于 macOS、Linux 和 WSL 的本地客户端。Windows 原生提供命令、指令和 Skill，未写入 Shell 钩子。
 
 | 目标与选择参数 | 配置路径 | 结束机制与验收范围 |
 |---|---|---|
@@ -38,9 +38,11 @@
 3. 准备结束时比对代码变化和当前验证证据。若修复后又有修改，可再次补验。工作区和缺口相同时停止重复请求。缺少构建工具、依赖无法解析或超时时保留未验证结论。
 4. 一次任务通常最多请求三次。Kimi、Kiro 和 Kilo 最多一次，终端观察模式不发请求。客户端限制可以进一步减少次数。对取消、异常、后台任务和无法确定所属会话的事件采取保守处理。客户端已经展示的流式回复不能撤回。
 
+只读、评审和无法判断的请求不会仅因其他进程保存文件而要求续做。客户端未提供可靠任务上下文时，Agent 仍可在开发前主动执行 `warden plan --intent develop`，使用返回编号验证。`warden configure --delivery observe` 用于只观察、不请求补验。
+
 ### 读懂诊断
 
-运行 `warden doctor` 查看当前工程，`warden doctor --json` 提供 `levels`、`verification` 和 `hook_events`。`runtime_verified` 汇总各客户端是否出现过配对事件。`blocked` 只说明曾经请求补验。`continued` 表示同一任务后来收到了带续做标记的结束事件。
+运行 `warden doctor` 查看当前工程，`warden doctor --json` 提供 `levels`、`verification` 和 `hook_events`。`warden doctor --details` 展开历史记录。`runtime_verified` 反映已观察到的配对事件，当前任务还需单独核对。`blocked` 只说明曾经请求补验。`continued` 表示同一任务后来收到了带续做标记的结束事件。
 
 | 证据 | 说明 |
 |---|---|

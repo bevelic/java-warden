@@ -539,8 +539,32 @@ TOPICS = {
 }
 
 
-def selected(topics):
-    refs = [clause(TOPICS[k]) for k in dict.fromkeys(topics) if k in TOPICS][:2]
+def selected(topics, paths=(), issues=()):
+    """Prioritize actual findings. Path-aware callers avoid unrelated fixed prompts."""
+    issues = list(issues)
+    refs = list(
+        dict.fromkeys(
+            REFERENCES.get(x.get("id")) for x in issues if REFERENCES.get(x.get("id"))
+        )
+    )
+    if paths:
+        text = " ".join(str(p).lower() for p in paths)
+        relevant = []
+        for topic, signals in {
+            "security": ("security", "auth", "permission", "tenant"),
+            "logging": ("logging", "logback", "logger"),
+            "database": (".sql", "migration", "mapper.xml"),
+            "build": ("pom.xml", "gradle", "build."),
+            "test": ("/test/", "test.java", "test.kt", "spec."),
+            "api": ("controller", "request", "response", "dto."),
+            "query": ("query", "repository"),
+        }.items():
+            if topic in topics and any(signal in text for signal in signals):
+                relevant.append(topic)
+        refs.extend(clause(TOPICS[k]) for k in relevant)
+    else:
+        refs.extend(clause(TOPICS[k]) for k in dict.fromkeys(topics) if k in TOPICS)
+    refs = list(dict.fromkeys(refs))[:2]
     if not refs:
         return []
     entries = {r["ref"]: r["review"] for r in reviews() if r["ref"] in refs}

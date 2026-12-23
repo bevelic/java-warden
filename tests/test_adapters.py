@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import components
+
 
 class InstallTests(unittest.TestCase):
     def setUp(self):
@@ -16,6 +18,10 @@ class InstallTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.dist = self.base / "dist"
         self.dist.mkdir()
+        for name in components.RUNTIME:
+            shutil.copyfile(
+                Path(__file__).resolve().parents[1] / "warden" / name, self.dist / name
+            )
         shutil.copyfile(
             Path(__file__).resolve().parents[1] / "warden" / "adapters.py",
             self.dist / "adapters.py",

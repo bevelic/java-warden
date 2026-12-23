@@ -17,6 +17,10 @@ from pathlib import Path
 NAME = "java-warden-bundle.pyz"
 URL = "https://github.com/bevelic/java-warden/releases/latest/download/"
 FILES = (
+    "components.py",
+    "tasks.py",
+    "registry.py",
+    "impact.py",
     "terminal.py",
     "command.py",
     "clients.py",
@@ -33,7 +37,7 @@ FILES = (
     "workspace.py",
     "SKILL.md",
 )
-TICKET = "ePsx8qY+6jk6mkwhPUQlHEUi50nwKsLGz48u5JYRNwPNYpvq5iVPG7OZBLmIsMt8ZRzKtnRle19H3dkN86LnRt/Ue1IxTE3kG20ChA=="
+TICKET = "r6NM2N6f1FtiWykMewBAiix4B/IxjEVQ9kWM5SvVXIOwaRNfAuZHnYXdjslrCjLVQ4dKeKSccQfiC6EZGvJ0s3NrLe6AczgBB17+dA=="
 # The built-in crypto implementation performs both key derivation and authenticated decryption.
 OPEN = r"""
 const { scryptSync, createDecipheriv } = require('node:crypto');

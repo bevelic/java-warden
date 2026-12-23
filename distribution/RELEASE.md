@@ -4,9 +4,11 @@
 
 ### 本次更新
 
-- 新增 [18 个适配目标的使用指南](https://github.com/bevelic/java-warden#客户端支持)，逐项说明 CLI、桌面应用和 IDE 入口，区分真实续做与协议测试。
-- 用价格边界示例解释[测试选择、缓存与最终复验](https://github.com/bevelic/java-warden#测试选择与复验)，补充 [L1–L4 诊断说明](https://github.com/bevelic/java-warden#确认接入生效)。
-- 简化安装帮助和用户级诊断输出。升级时请重新运行下方安装脚本，避免依赖旧版附件路径。
+- 开发、核验已有改动和只读任务分别处理。支持跨提交跟踪、并行会话隔离、暂存内容检查和单任务诊断。
+- 公共接口变化时检查下游编译，识别删除断言、改变预期和缩小测试范围。可绑定必须运行的测试方法。
+- 重用有效的构建证据，减少无关文档触发的构建。对可识别的 Gradle 未执行任务最多补跑一次。
+- 新增模块契约、单端卸载、接入名单替换、钩子继承与观察模式。详见[任务与命令参考](https://github.com/bevelic/java-warden/blob/main/docs/usage.md)。
+- [验证记录](https://github.com/bevelic/java-warden/blob/main/docs/04-validation.md)区分真实构建、客户端回放和仍需业务验证的范围。
 
 ### 安装或更新
 

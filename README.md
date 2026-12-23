@@ -217,10 +217,10 @@ flowchart TD
 
 ### 为什么能发现漏验
 
-1. **找到工程**。用户级钩子从会话目录向上找 Maven、Gradle 或标准 Java 源码目录，到 Git 根、用户主目录或文件系统根停止。未识别到 Java 工程就退出。同一 Agent 已在项目接入时，用户级钩子让项目配置接管。
+1. **找到工程**。用户级钩子从会话目录向上找 Maven、Gradle 或标准 Java 源码目录，到 Git 根、用户主目录或文件系统根停止。未识别到 Java 工程就退出。项目可继承用户钩子、独立启用或显式关闭。作用域按客户端判断，避免重复处理。
 2. **记住任务起点**。常规钩子使用 `SessionStart`、`UserPromptSubmit`、`Stop`，分别对应启动、新需求和结束。客户端有不同事件名时由适配器转换。能识别新需求时，在同一会话中重新记录起点，自动补验消息沿用原任务。
 3. **区分有没有动过代码和要检查哪些文件**。结束时比较任务前后的开发文件变化。实际运行 `verify` 时，Git 工程检查 `HEAD` 与最终工作区的差异，包含已暂存、未暂存和未忽略的新文件。之前未提交的修改也可能影响结果。没有 Git 时遍历工程，排除常见构建与缓存目录。
-4. **比对最终记录**。没有新增开发改动时不请求续做。有改动时，若当前快照缺少验证、存在待修复问题或证据可补，适配器按客户端协议返回原因。钩子本身不启动构建、不改源码，也不会代替 Agent 调用模型。
+4. **比对最终记录**。只读问答、评审和归属不明的任务不会因其他人保存代码而收到自动补验。要求核验存量补丁时，即使没有新写入也要检查。缺少必要证据或遇到可修问题时，支持续做的客户端会收到一个有界的补验请求。钩子本身不启动构建、不改源码，也不会代替 Agent 调用模型。
 
 <details>
 <summary><strong>如何避免反复重试和额外消耗</strong></summary>
@@ -232,6 +232,24 @@ flowchart TD
 
 </details>
 
+### 一次任务怎样结束
+
+```mermaid
+flowchart LR
+  A[收到需求] --> B{任务意图}
+  B -->|只读或评审| R[直接答复，不自动构建]
+  B -->|核验已有修改| V[核对现有补丁]
+  B -->|开发| D[确定范围与起始版本]
+  D --> C[实现并选择必要用例]
+  C --> V
+  V --> E{最终证据}
+  E -->|有效| F[交付已验证的行为]
+  E -->|可修复且有进展| C
+  E -->|缺条件或无进展| G[停止并说明缺口]
+```
+
+任务编号由本机生成，供 Agent 在计划和验证间复用。它能保留开发起点，覆盖任务期间已经提交的修改。同一会话中不同请求各有独立记录。客户端提供的文字只帮助识别任务，不构成执行权限。项目没有启用钩子时，Agent 仍能通过 Skill 主动完成验证。
+
 ## 测试选择与复验
 
 普通任务由 Agent 按需运行以下命令。你也可以在项目根目录手动复核。
@@ -239,6 +257,9 @@ flowchart TD
 | 命令 | 何时使用 |
 |---|---|
 | `warden plan --focus java --focus test` | 看规则提示、现有问题和拟执行的测试。计划不会产生通过记录 |
+| `warden plan --intent develop --path core` | 在修改前记录开发起点。按实际目标重复指定 `--path`，不指定时按任务差异检查 |
+| `warden verify --run --task "$TASK" --expect PriceTest.inclusive` | 用计划返回的编号核对实际执行的测试方法。`TASK` 代表本次编号 |
+| `warden verify --staged` | 单独检查暂存内容，保留暂存区与工作区原样，不把工作区测试当成暂存版证据 |
 | `warden verify` | 执行静态检查，按需复用有效的本机验证记录。不会启动构建，也不会导入手动跑测试留下的旧报告 |
 | `warden verify --run` | 授权按计划运行项目构建，检查新报告。已有匹配的成功记录时可以复用 |
 | `warden verify --run --refresh` | 跳过记录复用，适用于外部数据库、依赖仓库或工具链已变化的情况 |
@@ -247,9 +268,10 @@ flowchart TD
 
 | 变更 | 实际选择 |
 |---|---|
-| 只改 Markdown 等文档 | 不生成 JVM 构建计划，由 Agent 检查内容、链接和示例 |
+| 只改普通 Markdown 等文档 | 不生成 JVM 构建计划，由 Agent 检查内容、链接和示例 |
 | 修改 `Price.java` | 优先找同模块或共享 `tests` 模块中的 `PriceTest`、`PriceTests`。记录实际包名与模块，避免另一个同名类替代 |
-| 改动测试本身 | 常规 `*Test`、`*Tests` 加入必测列表，`*IT` 触发更宽的验证。删除测试会提示缺少替代覆盖 |
+| Java 公共签名、接口或可内联常量变化 | 使用独立源码副本构建工程，排除旧编译产物，检查当前工程内调用方。项目外消费者需另外核验 |
+| 改动测试本身 | 常规 `*Test`、`*Tests` 加入必测列表，`*IT` 触发更宽的验证。删除断言、改变预期、停用或改变选择条件均可能导致缺少证据 |
 | 常规 Maven 多模块修改 | 能定位受影响模块时用 `-pl` 和 `-am` 连同前置依赖构建。按类筛选用 `-Dtest`，Gradle 用 `test --tests` |
 | 没有匹配用例 | 未配置必测类时可能扩大到模块或整个工程。Agent 仍需确认用例能覆盖这次行为 |
 | 改了 SQL、构建、配置，或命中权限、事务、接口等风险特征 | 扩大验证，Maven 选 `verify`，Gradle 选 `check`。执行前确认集成测试和构建插件的副作用 |
@@ -263,11 +285,15 @@ flowchart TD
 
 - **确认跑对了**。必测类要有通过用例。能从源码定位时，报告里的模块和完整类名都要匹配。
 - **确认结果可信**。没有新报告、零用例、必测类含跳过用例、重试后才通过，都会影响验收。仅凭构建退出码为零不会判为通过。
-- **确认代码没变**。验证前后重新计算摘要。若输入变化，返回 `stale`。工作区、策略、运行时代码、选定环境变量和测试计划都一致时，成功的测试记录可复用 **5 分钟**。默认构建超时也为 300 秒，可用 `--timeout` 调整。
+- **确认代码没变**。验证前后重新计算摘要。若输入变化，返回 `stale`。策略、运行时、构建相关文件、工具环境和测试计划一致时，成功的测试记录可复用 **5 分钟**。默认构建超时也为 300 秒，可用 `--timeout` 调整。
+
+Gradle 沿用旧结果而没有生成新报告时，Warden 最多追加一次针对目标测试的重跑。普通说明文档变化可以复用有效的 Java 测试证据。资源目录、检测到的文档构建输入和策略变化会使相关记录失效。遇到无法识别的自定义输入，使用 `--refresh`。
 
 ### 如何看检查结果
 
-读取 `warden verify --json` 的 `decision`。已取得的测试证据在 `evidence` 中，处理建议和缺少的条件分别见 `review`、`gaps`。
+先看 `warden verify --json` 的 `task.verdict`。`ready` 表示本次适用检查和显式要求的用例通过，`needs_work` 表示仍要修复或补验，`blocked` 表示有外部条件或范围限制，`not_applicable` 表示没有适用的自动验收。`coverage` 单独列出局部检测、必验行为、待复核和未覆盖范围。仍需 Agent 对照需求检查遗漏。
+
+`decision` 表示这次机器检查如何结束。已取得的测试证据在 `evidence` 中，处理建议和缺少的条件分别见 `review`、`gaps`。
 
 | 结果 | 退出码 | Agent 下一步 |
 |---|---|---|
@@ -280,7 +306,7 @@ flowchart TD
 
 ## 规范覆盖范围
 
-[90 条静态检测](docs/07-rules.md)检查局部代码模式。[324 条手册复核提示](warden/handbook.tsv)按《Java 开发手册（黄山版）》整理，其中 63 条关联了局部模式检测。两组数字有重合。**手册条款等级与项目是否阻断分开判断。**
+[93 条检测规则](docs/07-rules.md)检查局部代码模式。[324 条手册复核提示](warden/handbook.tsv)按《Java 开发手册（黄山版）》整理，其中 63 条关联了局部模式检测。两组数字有重合。**手册条款等级与项目是否阻断分开判断。**
 
 | 场景 | 机器可以提示或拦截 | Agent 仍需核实 |
 |---|---|---|
@@ -292,12 +318,14 @@ flowchart TD
 | 构建与测试 | 无效 POM、重复依赖、跳过测试、空测试体 | 实际生效版本、断言能否区分修复前后 |
 | 前端协作 | 显式调试断点、类型抑制、部分检查入口被移除 | 类型检查、界面交互与接口契约 |
 
-默认阻断直接记录指定凭据变量、POM XML 解析失败和显式前端调试断点。其他命中多为提示。检查器按文件、规则编号与命中文本的出现次数扣除已有匹配，减少存量问题干扰。文本检测无法还原完整类型和跨文件调用关系，代码重排也可能影响结果。
+默认阻断直接记录指定凭据变量、POM XML 解析失败和显式前端调试断点。断言削弱、测试选择变化等会产生独立的验证缺口。其他命中多为提示。检查器按文件、规则编号与命中文本的出现次数扣除已有匹配，减少存量问题干扰。文本检测无法还原完整类型和跨文件调用关系，代码重排也可能影响结果。
 
 ### 按需查规则
 
 ```sh
 warden rules BigDecimal
+warden rules TEST.ASSERTION_REMOVED
+warden rules --contracts
 warden rules 并发 --strength 强制
 warden plan --focus api --focus security
 ```
@@ -325,7 +353,7 @@ warden configure --profile layered \
 
 ## 确认接入生效
 
-在实际开发的工程运行 `warden doctor`。下面示例中，Codex 收到了补验要求并再次结束，Claude Code 还没触发过钩子。
+在实际开发的工程运行 `warden doctor`，先看本次任务和有效配置来源。使用 `warden doctor --details` 查看技术层级与历史。下面示例中，Codex 收到了补验要求并再次结束，Claude Code 还没触发过钩子。
 
 ```text
   ✓ Codex · L4 · 同一会话已收到 SessionStart 和 Stop，曾请求补验
@@ -341,7 +369,7 @@ warden configure --profile layered \
 | **L3** | 已观察到客户端续做后的结束事件，仍可能存在失败或缺口 |
 | **L4** | 续做结束时检查通过，当前快照仍匹配该通过记录 |
 
-**首次就通过的任务停在 L2 很正常。** 判断代码是否通过看 `verification=checked`。判断具体客户端是否工作看 `hook_events`。一份工程检查记录可以被多个客户端看到，不能据此认定每个客户端都触发过钩子。
+**首次就通过的任务停在 L2 很正常。** 验收要结合 `task.verdict` 与实际覆盖范围。判断具体客户端是否工作看 `hook_events`。一份工程检查记录可以被多个客户端看到，不能据此认定每个客户端都触发过钩子。
 
 <details>
 <summary><strong>如何解读 warden doctor --json</strong></summary>
@@ -364,7 +392,7 @@ warden configure --profile layered \
 <summary><strong>安装成功，为什么没有自动检查</strong></summary>
 
 1. 运行 `~/.local/bin/warden --version`，若能找到命令，将 `~/.local/bin` 加入当前终端的 `PATH`。Windows 使用 `warden.cmd`。
-2. 运行 `warden clients` 确认 Agent，运行 `warden doctor --global` 检查用户接入。若该 Agent 也接入了项目，请在工程中执行 `warden doctor` 核对项目范围。项目只装 Skill 时，用户钩子也会让位。
+2. 运行 `warden clients` 确认 Agent，运行 `warden doctor --global` 检查用户接入。若该 Agent 也接入了项目，请在工程中执行 `warden doctor` 核对项目范围。项目可用 `--inherit-hooks` 恢复对用户级钩子的继承。
 3. 检查钩子信任和插件开关，然后打开新会话。若显示自动检查休眠，进入含 `pom.xml`、Gradle 构建文件或标准 Java 源码目录的工程。深层独立模块从模块目录打开。
 4. 如果客户端缺少续做能力，仍可让 Agent 读取 `java-warden` Skill，在交付前执行 `warden verify --run` 并处理结果。
 
@@ -378,12 +406,16 @@ warden configure --profile layered \
 | 目的 | 命令 |
 |---|---|
 | 交互选择并预览 | `warden install --global -i` |
+| 仅移除一个客户端，先预览 | `warden uninstall --global --agents claude --dry-run` |
+| 用指定名单替换现有名单 | `warden install --global --agents codex,claude --replace-agents` |
+| 项目继承用户钩子 | `warden install --project . --inherit-hooks` |
+| 项目只观察，保留主动验证 | `warden configure --delivery observe` |
 | 添加两个客户端 | `warden install --global --agents codex,claude` |
 | 保留 Skill，移除用户级 Warden 钩子 | `warden install --global --no-hooks` |
 | 为当前工程启用钩子 | `warden install --project . --hooks` |
 | 预览重新安装的影响 | `warden install --global --dry-run` |
 
-受管内容被手动编辑后，先核对冲突。确认可以替换时用 `--overwrite` 备份后覆盖。要减少客户端数量，可先卸载对应范围再重新选择。
+受管内容被手动编辑后，先核对冲突。确认可以替换时用 `--overwrite` 备份后覆盖。要减少客户端数量，可用 `warden uninstall --global --agents claude --dry-run` 预览仅移除 Claude 的影响。确认后去掉 `--dry-run`。
 
 </details>
 

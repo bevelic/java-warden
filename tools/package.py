@@ -15,24 +15,10 @@ version = os.environ.get("WARDEN_VERSION") or (
 )
 if not re.fullmatch(r"(dev|v[0-9]+\.[0-9]+\.[0-9]+)", version):
     raise ValueError("无效版本号")
-files = [
-    "command.py",
-    "clients.py",
-    "opencode.js",
-    "delivery.py",
-    "kilo.js",
-    "standards.py",
-    "handbook.tsv",
-    "terminal.py",
-    "adapters.py",
-    "edition.py",
-    "builds.py",
-    "checks.py",
-    "engine.py",
-    "warden.py",
-    "workspace.py",
-    "SKILL.md",
-]
+sys.path.insert(0, str(root / "warden"))
+import components
+
+files = list(components.RUNTIME)
 main = f"""from pathlib import Path
 import runpy, sys, tempfile, zipfile
 sys._warden_archive=Path(sys.argv[0]).resolve()
@@ -56,6 +42,8 @@ with zipfile.ZipFile(output, "w") as archive:
             if name == "__main__.py"
             else (root / "warden" / name).read_bytes()
         )
+        if name == "components.py":
+            payload = components.frozen()
         if name == "terminal.py":
             payload = payload.replace(
                 b'VERSION = "dev"', f'VERSION = "{version}"'.encode()

@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 import adapters
+import components
 import edition
 
 MARKER = (
@@ -128,41 +129,8 @@ def bundle_runtime(root, args, user=False):
     records = m["files"]
     with tempfile.TemporaryDirectory(prefix="warden-dispatch-") as temp:
         folder = Path(temp)
-        for name in (
-            "adapters.py",
-            "clients.py",
-            "opencode.js",
-            "delivery.py",
-            "kilo.js",
-            "SKILL.md",
-            "builds.py",
-            "checks.py",
-            "engine.py",
-            "workspace.py",
-            "warden.py",
-            "edition.py",
-            "terminal.py",
-            "command.py",
-            "standards.py",
-            "handbook.tsv",
-        ):
+        for name in components.RUNTIME:
             rel = ".java-warden/runtime/" + name
-            if (
-                name
-                in (
-                    "clients.py",
-                    "opencode.js",
-                    "delivery.py",
-                    "kilo.js",
-                    "SKILL.md",
-                    "terminal.py",
-                    "command.py",
-                    "standards.py",
-                    "handbook.tsv",
-                )
-                and rel not in records
-            ):
-                continue
             data = adapters._read(root, rel)
             if not data or hashlib.sha256(data).hexdigest() != records.get(rel, {}).get(
                 "sha256"

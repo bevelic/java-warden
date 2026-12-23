@@ -6,6 +6,7 @@ from pathlib import Path
 import adapters
 import clients
 import engine
+import tasks
 import workspace as ws
 
 GUIDANCE = "Java 开发按项目 java-warden 指引执行。交付前自检、修复并复验最终改动。只读问题不改代码。"
@@ -21,30 +22,6 @@ ADVICE = (
 EVENTS = {"start": "SessionStart", "prompt": "UserPromptSubmit", "stop": "Stop"}
 
 
-def _observe(root, user, client, phase, session, diagnostic, output):
-    path = "observed-" + client + ".json"
-    record = engine.load(root, path)
-    fingerprint = adapters.evidence_id(root, user)
-    if record.get("fingerprint") != fingerprint:
-        record = {"fingerprint": fingerprint}
-    event = EVENTS[phase]
-    record[event] = int(time.time())
-    if phase == "start":
-        record["start_sid"] = session
-    elif phase == "stop":
-        if diagnostic.get("started"):
-            record["paired"] = True
-        if output.get("decision") == "block":
-            record["blocked"] = True
-    # Only the latest matching task, never retain a prior task's successful verdict.
-    for key in ("delivery", "requests", "snapshot", "progress", "continued"):
-        record.pop(key, None)
-    record.update({k: v for k, v in diagnostic.items() if k != "started"})
-    engine.save(root, path, record)
-    if user and phase == "stop" and diagnostic.get("started"):
-        engine.save(Path.home().resolve(), path, record)
-
-
 def _reason(last, key):
     if not engine.recent(last, key):
         return "missing"
@@ -54,6 +31,63 @@ def _reason(last, key):
     if decision == "incomplete":
         return "unavailable" if last.get("external") else "incomplete"
     return "repair" if decision == "repair" else "missing"
+
+
+def _observe(root, user, client, phase, state, report, blocked):
+    path = "observed-" + client + ".json"
+    fingerprint = adapters.evidence_id(root, user)
+    prev = engine.load(root, path)
+    if prev.get("fingerprint") != fingerprint:
+        prev = {}
+    history = prev.get("history", {})
+    if prev.get("paired"):
+        history = {
+            "paired": True,
+            "last_stop": prev.get("Stop"),
+            "blocked": bool(prev.get("blocked")),
+        }
+    record = {
+        "fingerprint": fingerprint,
+        "history": history,
+        "task_id": state["task_id"],
+        "intent": state["intent"],
+        "updated_ns": time.time_ns(),
+        **report,
+    }
+    if state.get("started"):
+        record["SessionStart"] = state["started"]
+    if state.get("submitted"):
+        record["UserPromptSubmit"] = state["submitted"]
+    if phase == "stop":
+        record["Stop"] = int(time.time())
+        record["paired"] = bool(state.get("started"))
+        record["blocked"] = bool(blocked or state.get("requests"))
+    engine.save(root, path, record)
+    if user and record.get("paired"):
+        engine.save(Path.home().resolve(), path, record)
+
+
+def transition(
+    intent, changed, reason, client, seen, attempts, active, token, ambiguous=False
+):
+    """Pure stop decision. Do not expand authority in response to model text."""
+    if intent in tasks.READ_ONLY:
+        return "read_only"
+    if intent == "unknown" or ambiguous:
+        return "observe"
+    if not changed:
+        return "unchanged"
+    if reason == "checked":
+        return "checked"
+    if reason == "unavailable":
+        return "unavailable"
+    if client == "grok":
+        return "observe"
+    if token in seen or (active and not attempts):
+        return "stalled"
+    if attempts >= clients.LIMITS.get(client, 3):
+        return "limit"
+    return "requested"
 
 
 def hook(root, event, client, payload, user=False):
@@ -71,101 +105,243 @@ def hook(root, event, client, payload, user=False):
         or not Path(cwd).resolve().is_relative_to(root)
     ):
         return {}
-    trusted_shape = bool(cwd and payload.get("hook_event_name") == EVENTS[event])
+    active = bool(payload.get("stop_hook_active"))
+    prompt = payload.get("prompt", "")
+    if event == "prompt" and (
+        active
+        or isinstance(prompt, str)
+        and any(prompt.startswith(r + ADVICE) for r in REASONS.values())
+    ):
+        return {}
+    trusted = bool(cwd and payload.get("hook_event_name") == EVENTS[event])
     sid = ws.identity([client, payload["session_id"]])
     filename = "session-" + sid + ".json"
+    external = ws.identity(payload["task_id"]) if payload.get("task_id") else None
     state = engine.load(root, filename)
-    # Synthetic continuation prompts must not reset either the baseline or budget.
-    active = payload.get("stop_hook_active")
-    if event == "prompt" and (
-        active or any(payload.get("prompt") == r + ADVICE for r in REASONS.values())
-    ):
-        return {}
-    task = ws.identity(payload["task_id"]) if payload.get("task_id") else None
-    if event == "stop" and (
-        not state
-        or (task and state.get("task") and task != state["task"] and not active)
-    ):
-        return {}
-    key, base, files, errors, _ = engine.snapshot(root)
-    relevant = {f: v for f, v in files.items() if ws.kind(f) not in ("docs", "other")}
-    delta = ws.identity([base, relevant, errors])
-    output = {}
-    if event in ("start", "prompt"):
-        if event == "prompt" and task and task == state.get("task"):
-            return {}
-        # A session may span many independent user requests.
-        state = {
-            "initial": delta,
-            "task": task,
-            "requests": 0,
-            "seen": [],
-            "started": trusted_shape
-            if event == "start"
-            else state.get("started", False),
-        }
-        diagnostic = {"delivery": "pending"}
-        if (
-            event == "start"
-            and client != "kimi"
-            or event == "prompt"
-            and client == "kimi"
+    task = None
+    if event == "stop":
+        if not state or (
+            external and state.get("task") and external != state["task"] and not active
         ):
-            output = {
-                "hookSpecificOutput": {
-                    "hookEventName": "SessionStart",
-                    "additionalContext": GUIDANCE,
-                }
+            return {}
+        if (
+            not state.get("task_id")
+            or time.time() - state.get("time", 0) > tasks.LIFETIME
+        ):
+            return {}
+        task = tasks.read(root, state["task_id"])
+    snap = engine.snapshot(root, task["base"] if task else None)
+    output = {}
+    with tasks.lock(root):
+        latest = engine.load(root, filename)
+        if event in ("start", "prompt"):
+            if (
+                external
+                and latest.get("task") == external
+                and (event == "start" or latest.get("submitted"))
+            ):
+                return {}
+            if (
+                latest.get("task_id")
+                and time.time() - latest.get("time", 0) < tasks.LIFETIME
+            ):
+                prior = tasks.read(root, latest["task_id"])
+                prior["closed"] = True
+                prior["generation"] += 1
+                tasks.save(root, "task-" + prior["id"] + ".json", prior)
+            intent = tasks.classify(prompt)
+            task = tasks.create(root, snap, intent)
+            now = int(time.time())
+            state = {
+                "task_id": task["id"],
+                "task": external,
+                "intent": intent,
+                "requests": 0,
+                "seen": [],
+                "time": time.time(),
+                "started": (now if trusted else None)
+                if event == "start"
+                else latest.get("started"),
+                "submitted": now if event == "prompt" else None,
             }
-    else:
-        reason = _reason(engine.load(root, "last.json"), key)
-        requests = state.get("requests", 0)
-        seen = state.setdefault("seen", [])
-        token = ws.identity([delta, reason])
-        if not relevant and not errors or state["initial"] == delta:
-            status = "unchanged"
-        elif reason == "checked":
-            status = "checked"
-            state["initial"] = delta
-        elif reason == "unavailable":
-            status = "unavailable"
-        elif client == "grok":
-            status = "observe"
-        elif token in seen or (active and not requests):
-            status = "stalled"
-        elif requests >= clients.LIMITS.get(client, 3):
-            status = "limit"
+            report = {"delivery": "pending"}
+            if (
+                event == "start"
+                and client != "kimi"
+                or event == "prompt"
+                and client == "kimi"
+            ) and intent not in tasks.READ_ONLY:
+                output = {
+                    "hookSpecificOutput": {
+                        "hookEventName": "SessionStart",
+                        "additionalContext": GUIDANCE,
+                    }
+                }
+            if (
+                event == "prompt"
+                and intent in ("develop", "verify")
+                and client in ("codex", "claude")
+            ):
+                output = {
+                    "hookSpecificOutput": {
+                        "hookEventName": "UserPromptSubmit",
+                        "additionalContext": "java-warden 本任务使用 --task "
+                        + task["id"]
+                        + "。",
+                    }
+                }
+            if event == "start" and client in clients.PLUGINS and output:
+                output["hookSpecificOutput"]["additionalContext"] += (
+                    " 本任务使用 --task " + task["id"] + "。"
+                )
+            if now - engine.load(root, "cleanup.json").get("time", 0) > 3600:
+                tasks.purge(root, now)
+                tasks.save(root, "cleanup.json", {"time": now})
         else:
-            status = "requested"
-            state["requests"] = requests + 1
-            seen.append(token)
-            output = {"decision": "block", "reason": REASONS[reason] + ADVICE}
-        diagnostic = {
-            "delivery": status,
-            "snapshot": key[:12],
-            "requests": state.get("requests", 0),
-            "progress": reason,
-            "continued": bool(active and requests),
-            "started": state.get("started", False),
-        }
-    engine.save(root, filename, state)
-    if trusted_shape:
-        _observe(root, user, client, event, sid, diagnostic, output)
+            if state["task_id"] != latest.get("task_id"):
+                return {}
+            state = latest
+            task = tasks.read(root, state["task_id"])
+            key, base, files, errors, _ = snap
+            focus = tasks.select(task, files)
+            relevant = {
+                f: v for f, v in focus.items() if ws.kind(f) not in ("docs", "other")
+            }
+            intent = task["intent"]
+            state["intent"] = intent
+            changed = bool(relevant or errors) and (
+                intent == "verify"
+                or any(task["initial"].get(n) != v for n, v in relevant.items())
+                or bool(errors)
+            )
+            current = tasks.load(root, "receipt-" + task["id"] + ".json")
+            if not current and not task["required"] and not task["paths"]:
+                current = tasks.load(root, "receipt-" + key + ".json")
+                if current.get("observed_at", current.get("time", 0)) < task["created"]:
+                    current = {}
+            if (
+                current.get("task_id")
+                and current.get("generation") != task["generation"]
+            ):
+                current = {}
+            reason = _reason(current, key)
+            if reason == "checked" and engine.snapshot(root, task["base"])[0] != key:
+                if trusted:
+                    _observe(
+                        root,
+                        user,
+                        client,
+                        event,
+                        state,
+                        {
+                            "delivery": "stalled",
+                            "progress": "stale",
+                            "verdict": "needs_work",
+                        },
+                        False,
+                    )
+                return {}
+            token = ws.identity([base, relevant, errors, reason])
+            requests = state["requests"]
+            ambiguous = bool(tasks.overlaps(root, task, focus))
+            status = transition(
+                intent,
+                changed,
+                reason,
+                client,
+                state["seen"],
+                requests,
+                active,
+                token,
+                ambiguous,
+            )
+            would_request = status == "requested"
+            if would_request and snap[4].get("delivery") == "observe":
+                status = "observe"
+            if status == "requested":
+                state["requests"] += 1
+                state["seen"].append(token)
+                output = {
+                    "decision": "block",
+                    "reason": REASONS[reason]
+                    + ADVICE
+                    + " 本次使用 --task "
+                    + task["id"]
+                    + ("，只验证，不修改。" if intent == "verify" else "。"),
+                }
+            report = {
+                "delivery": status,
+                "would_request": would_request,
+                "snapshot": key[:12],
+                "requests": state["requests"],
+                "progress": reason,
+                "continued": bool(active and requests),
+                "ambiguous": ambiguous,
+                "verdict": "ready"
+                if status == "checked" and current.get("verdict") == "ready"
+                else "not_applicable"
+                if status in ("read_only", "unchanged")
+                else "needs_work"
+                if status == "requested"
+                else "blocked",
+            }
+        engine.save(root, filename, state)
+        if trusted:
+            _observe(root, user, client, event, state, report, output)
     return output
 
 
 def assess_delivery(result, project):
-    """Describe the evidence for this checkout, not a product-wide certification."""
+    """Keep installation history separate from the last task's actual result."""
+    observations = result.get("hook_events", {})
+    latest = max(
+        observations.values(), key=lambda o: o.get("updated_ns", 0), default={}
+    )
     current = engine.load(project, "last.json") if project else {}
-    key = engine.snapshot(project)[0] if current else None
+    key = None
+    if current:
+        try:
+            task = (
+                tasks.read(project, current["task_id"])
+                if current.get("task_id")
+                else None
+            )
+            if (
+                not task
+                or task["generation"] == current["generation"]
+                and not task.get("closed")
+            ):
+                key = engine.snapshot(project, task["base"] if task else None)[0]
+        except ValueError:
+            pass
     fresh = bool(key and engine.recent(current, key))
+    if latest.get("delivery") == "pending" and current.get("task_id") != latest.get(
+        "task_id"
+    ):
+        fresh = False
     result["verification"] = (
         current.get("decision") if fresh else ("expired" if current else "none")
     )
+    result["task"] = {
+        k: latest[k]
+        for k in ("task_id", "intent", "delivery", "verdict", "ambiguous")
+        if k in latest
+    }
+    if fresh and (
+        not latest
+        or current.get("observed_at", current.get("time", 0)) * 1e9
+        > latest.get("updated_ns", 0)
+    ):
+        result["task"] = {
+            "task_id": current.get("task_id"),
+            "verdict": current.get("verdict"),
+        }
+    if not fresh and result["task"].get("verdict") == "ready":
+        result["task"]["verdict"] = "expired"
     levels = {}
     for name in result.get("agents", []):
-        observed = result.get("hook_events", {}).get(name, {})
-        level = 1 if result.get("status") == "installed" else 0
+        observed = observations.get(name, {})
+        level = int(result.get("status") == "installed")
         if level and fresh:
             level = 2
         if level and observed.get("paired") and observed.get("continued"):
@@ -174,7 +350,7 @@ def assess_delivery(result, project):
                 fresh
                 and observed.get("delivery") == "checked"
                 and observed.get("snapshot") == key[:12]
-                and current.get("decision") == "checked"
+                and current.get("verdict") == "ready"
             ):
                 level = 4
         levels[name] = level
