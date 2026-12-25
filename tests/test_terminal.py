@@ -195,6 +195,78 @@ class TerminalIntegration(unittest.TestCase):
             "cli-only",
         )
 
+    def test_install_summary_matches_actual_changes(self):
+        base = ("install", "-g", "--agents", "codex")
+        first = self.runcli(*base)
+        self.assertIn("安装完成 · v0.1.999", first)
+        self.assertNotIn("覆盖", first)
+        repeated = self.runcli(*base)
+        self.assertIn("无需更改", repeated)
+        self.assertNotIn("/hooks", repeated)
+        self.assertIn(
+            "已新增  Claude Code", self.runcli("install", "-g", "--agents", "claude")
+        )
+        skill = self.home / adapters.SHARED_SKILL
+        skill.unlink()
+        self.assertIn("将修复安装", self.runcli(*base, "--dry-run"))
+        self.assertFalse(skill.exists())
+        self.assertIn("已补齐 1 个缺失文件", self.runcli(*base))
+        self.assertTrue(skill.is_file())
+        self.assertIn("无需更改", self.runcli(*base))
+
+    def test_existing_unowned_shared_skill_is_not_removed(self):
+        skill = self.home / adapters.SHARED_SKILL
+        link = self.home / ".claude/skills/java-warden"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(skill.parent, target_is_directory=True)
+        skill.parent.mkdir(parents=True)
+        skill.write_text("private notes")
+        args = ("install", "-g", "--agents", "claude", "--no-hooks")
+        self.runcli(*args, "--overwrite", code=3)
+        self.assertEqual(skill.read_text(), "private notes")
+        self.assertFalse((self.home / ".local/bin/warden").exists())
+        skill.unlink()
+        self.jsoncli(*args)
+        original = skill.read_bytes()
+        self.jsoncli("uninstall", "-g")
+        skill.write_bytes(original)
+        self.jsoncli(*args)
+        self.jsoncli("uninstall", "-g")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(skill.read_bytes(), original)
+
+    def test_reinstall_restores_missing_command_permission(self):
+        args = ("install", "-g", "--agents", "codex")
+        self.jsoncli(*args)
+        entry = self.home / ".local/bin/warden"
+        entry.chmod(0o600)
+        self.jsoncli(*args, "--dry-run")
+        self.assertFalse(os.access(entry, os.X_OK))
+        self.jsoncli(*args)
+        self.assertTrue(os.access(entry, os.X_OK))
+
+    def test_unknown_skill_links_and_linked_targets_are_left_alone(self):
+        target = self.base / "elsewhere"
+        target.mkdir()
+        file = target / "SKILL.md"
+        file.write_text("shared by other tools")
+        link = self.home / ".claude/skills/java-warden"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(target, target_is_directory=True)
+        args = ("install", "-g", "--agents", "codex,claude", "--overwrite")
+        self.runcli(*args, code=3)
+        self.assertTrue(link.is_symlink())
+        self.assertFalse((self.home / ".local/bin/warden").exists())
+        link.unlink()
+        shared = self.home / adapters.SHARED_SKILL
+        shared.parent.mkdir(parents=True)
+        link.symlink_to(shared.parent, target_is_directory=True)
+        shared.symlink_to(file)
+        self.runcli(*args, code=3)
+        self.assertEqual(file.read_text(), "shared by other tools")
+        self.assertTrue(shared.is_symlink())
+        self.assertFalse((self.home / ".local/bin/warden").exists())
+
     def test_dryrun_preserves_project_and_command(self):
         result = self.install("--dry-run")
         self.assertEqual(result["status"], "planned")

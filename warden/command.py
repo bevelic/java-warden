@@ -2,10 +2,12 @@
 
 import hashlib
 import os
+import re
 import runpy
 import shutil
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 import adapters
@@ -25,6 +27,27 @@ def target():
     )
 
 
+def on_path():
+    found = shutil.which("warden")
+    return bool(found and Path(found).resolve() == target())
+
+
+def version_from(source):
+    match = re.search(
+        rb'^VERSION = "(dev|v[0-9]+\.[0-9]+\.[0-9]+)"\r?$', source, re.MULTILINE
+    )
+    return match[1].decode("ascii") if match else None
+
+
+def _installed_version(path):
+    # Read only the version constant. An old or damaged command must never run.
+    try:
+        with zipfile.ZipFile(path) as archive, archive.open("terminal.py") as source:
+            return version_from(source.read(4096))
+    except (KeyError, zipfile.BadZipFile, NotImplementedError):
+        return None
+
+
 def global_command(dry=False, remove=False):
     dest = target()
     note = {"path": str(dest), "preview": dry}
@@ -42,6 +65,8 @@ def global_command(dry=False, remove=False):
         if not dry:
             dest.unlink(missing_ok=True)
         return {**note, "action": "将移除" if dry else "已移除"}
+    note["existing"] = dest.exists()
+    note["previous_version"] = _installed_version(dest) if dest.exists() else None
     archive = getattr(sys, "_warden_archive", None)
     if archive is None:
         raise ValueError("请使用发行包安装 warden 命令")
@@ -58,7 +83,7 @@ def global_command(dry=False, remove=False):
     return {
         **note,
         "action": "已就绪" if unchanged else "将安装" if dry else "已安装",
-        "not_in_path": not dry and Path(shutil.which("warden") or ".") != dest,
+        "not_in_path": not dry and not on_path(),
     }
 
 
@@ -203,8 +228,6 @@ def select_rules(folder):
 
 
 def install_bundle():
-    import zipfile
-
     with tempfile.TemporaryDirectory(prefix="warden-install-") as temp:
         entry = Path(temp) / "bootstrap.py"
         with zipfile.ZipFile(sys._warden_archive) as archive:

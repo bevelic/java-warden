@@ -20,6 +20,7 @@ PRODUCT = hosts.PRODUCT
 BEGIN = "<!-- java-warden:begin -->"
 END = "<!-- java-warden:end -->"
 MANIFEST = ".java-warden/install.json"
+SHARED_SKILL = ".agents/skills/java-warden/SKILL.md"
 
 
 def _root(root):
@@ -58,10 +59,39 @@ def _path(root, rel):
     for part in rel.parts:
         path = path / part
         if path.is_symlink():
-            raise ValueError("安装路径包含符号链接 · " + str(rel))
+            raise ValueError(
+                f"无法写入符号链接 {path.relative_to(root)}，请检查链接指向。"
+            )
     if path.exists() and not path.is_file():
         raise ValueError("目标不是普通文件 · " + str(rel))
     return path
+
+
+def _skill_key(root, rel):
+    """Map only user-level Skill directory aliases to one physical file."""
+    if rel == SHARED_SKILL or not rel.endswith("/skills/java-warden/SKILL.md"):
+        return rel
+    folder = (root / rel).parent
+    if not folder.is_symlink():
+        return rel
+    # A link through a symlinked client or skills directory is not a local alias.
+    for parent in folder.parents:
+        if parent == root:
+            break
+        if parent.is_symlink():
+            raise ValueError(f"请检查客户端目录链接 {parent.relative_to(root)}。")
+    shared = _path(root, SHARED_SKILL).parent
+    target = folder.parent / os.readlink(folder)
+    # macOS may expose the same home via /var and /private/var.
+    if (
+        Path(os.path.normpath(target))
+        not in (shared, (Path.home() / SHARED_SKILL).parent)
+        or target.resolve() != shared
+    ):
+        raise ValueError(
+            f"未更改 {folder.relative_to(root)}。请确认该链接指向 ~/.agents/skills/java-warden。"
+        )
+    return SHARED_SKILL
 
 
 def _read(root, rel):
@@ -113,12 +143,27 @@ def _load(root, user=False, product=PRODUCT):
     ):
         raise ValueError("安装清单格式或位置不受支持")
     allowed = hosts.allowed(user, product)
-    for rel, item in m["files"].items():
+    if not isinstance(m.get("shared_skills", {}), dict):
+        raise TypeError("共享 Skill 记录无效。")
+    for rel, item in list(m["files"].items()):
         if rel not in allowed and Path(rel).parent != Path("." + product + "/runtime"):
             raise ValueError("安装清单路径无效")
         if item["kind"] not in ("owned", "block", "hooks"):
             raise ValueError("安装清单类型无效")
+        if user and _skill_key(root, rel) != rel:
+            # Older records predate sharing. Never transfer ownership from an
+            # alias to a target the installer did not originally own.
+            m.setdefault("shared_skills", {})[rel] = item["sha256"]
+            del m["files"][rel]
+            continue
         _path(root, rel)
+    for rel in m.get("shared_skills", {}):
+        if (
+            not user
+            or rel not in allowed
+            or not rel.endswith("/skills/java-warden/SKILL.md")
+        ):
+            raise ValueError("共享 Skill 记录无效。")
     return m
 
 
@@ -141,7 +186,9 @@ class Changes:
 
     def put(self, path, data):
         self.read(path)
-        if data != self.before[path]:
+        if data != self.before[path] or (
+            path == self.executable and not os.access(path, os.X_OK)
+        ):
             self.after[path] = data
         else:
             self.after.pop(path, None)
@@ -448,12 +495,20 @@ def _stage(
     replace_agents=False,
     inherit_hooks=False,
 ):
+    import command
     import edition
+    import terminal
 
     previous = None if prior else _load(root, user)
     if previous and previous.get("partial"):
         raise ValueError("上次卸载未完成，请运行 warden doctor 查看保留文件")
     existing = previous or prior
+    previous_version = (existing or {}).get("version")
+    if existing and not user and not previous_version:
+        rel = ".java-warden/runtime/terminal.py"
+        old = _read(root, rel) if rel in existing["files"] else None
+        if old and _hash(old) == existing["files"][rel]["sha256"]:
+            previous_version = command.version_from(old)
     clients = discover(root, agents, None if replace_agents else existing)
     selected = [
         n
@@ -491,6 +546,13 @@ def _stage(
         "hooks": bool(active),
         "hook_clients": active,
         "upgrade": bool(existing),
+        "previous_version": previous_version,
+        "version": terminal.VERSION,
+        "added_agents": [
+            n for n in selected if existing and n not in existing["agents"]
+        ],
+        "previous_hook_mode": (existing or {}).get("hook_mode"),
+        "previous_hook_clients": (existing or {}).get("hook_clients", []),
         "selection": "replace" if replace_agents else "append",
         "removed_agents": sorted(
             set((existing or {}).get("agents", [])) - set(selected)
@@ -513,6 +575,8 @@ def _stage(
         }
     drift = {}
     records = {}
+    shared_skills = {}
+    repaired = []
     prev_files = previous["files"] if previous else {}
 
     def read(rel):
@@ -523,6 +587,8 @@ def _stage(
             return
         old = read(rel)
         prev = prev_files.get(rel)
+        if prev and old is None:
+            repaired.append(rel)
         changed = prev and old is not None and _hash(old) != prev["sha256"]
         original = (
             prev.get("original") if prev else (old.hex() if old is not None else None)
@@ -543,6 +609,10 @@ def _stage(
                     original = old.hex()
         if old is not None and not prev and kind == "owned":
             if old != data:
+                if user and rel == SHARED_SKILL:
+                    raise ValueError(
+                        f"{rel} 不在原安装记录中，内容也与安装包不同。请先移走该文件再重试。"
+                    )
                 raise ValueError("已有同名文件，未覆盖 · " + rel)
             return
         records[rel] = {
@@ -562,8 +632,6 @@ def _stage(
         raise ValueError("发行包缺少 SKILL.md 或 warden.py")
     content = skill.read_bytes()
     if user:
-        import command
-
         executable = [sys.executable, "-I", str(command.target())]
         standalone = shlex.join(executable) if os.name != "nt" else "warden"
         content = content.replace(
@@ -596,7 +664,12 @@ def _stage(
     for name in selected:
         folder = hosts.skill_dir(name, user)
         if folder:
-            add(folder + "/skills/java-warden/SKILL.md", content)
+            rel = folder + "/skills/java-warden/SKILL.md"
+            key = _skill_key(root, rel) if user else rel
+            if key != rel:
+                shared_skills[rel] = _hash(content)
+                info.setdefault("shared_clients", []).append(name)
+            add(key, content)
         if name == "codex":
             add(
                 ".agents/skills/java-warden/agents/openai.yaml",
@@ -699,6 +772,8 @@ def _stage(
     manifest = {
         "schema": 1,
         "root": str(root),
+        "version": terminal.VERSION,
+        "shared_skills": shared_skills,
         "edition": hosts.edition_name(),
         "agents": selected,
         "hooks": bool(active),
@@ -724,6 +799,7 @@ def _stage(
     return {
         **info,
         "drift": list(drift),
+        "repaired": repaired,
         "status": "planned" if dry_run else "installed",
         "changed": sorted(rel for rel in all_files if _path(root, rel) in tx.after),
         "local_manifest": dest in tx.after,
@@ -849,6 +925,20 @@ def doctor(root: Path, user=False, project=None):
                 else "unchanged"
                 if _matches(data, record)
                 else "modified",
+            }
+        )
+    for rel, digest in m.get("shared_skills", {}).items():
+        key = _skill_key(root, rel)
+        data = _read(root, key) if key == SHARED_SKILL else None
+        files.append(
+            {
+                "path": rel,
+                "status": "missing"
+                if data is None
+                else "unchanged"
+                if _hash(data) == digest
+                else "modified",
+                "shared": True,
             }
         )
     clean = not m.get("partial") and all(f["status"] == "unchanged" for f in files)

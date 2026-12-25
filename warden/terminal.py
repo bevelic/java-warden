@@ -38,7 +38,7 @@ def safe(value):
 
 
 def _path(path):
-    home = str(Path.home())
+    home = str(Path.home().resolve())
     value = str(path)
     return "~" + value[len(home) :] if value.startswith(home + os.sep) else value
 
@@ -98,10 +98,10 @@ def line(kind, text):
     write(text, mark=kind, style="2" if kind == "skip" else "")
 
 
-def header(title, project=None):
+def header(title, project=None, *, show_version=True):
     print()
     brand = "Java Warden"
-    suffix = "" if VERSION == "dev" else "  " + VERSION
+    suffix = "" if VERSION == "dev" or not show_version else "  " + VERSION
     if cells(f"{brand}  {title}{suffix}") + 2 <= width():
         print(
             "  " + color(brand, "1;36") + "  " + color(title, "1") + color(suffix, "2")
@@ -376,14 +376,7 @@ def inventory(result, details=False):
     print()
 
 
-def preflight(data):
-    # Show the actual selection and any destructive effects before files are written.
-    if data.get("upgrade") and data.get("selection") == "replace":
-        write("替换已配置的客户端")
-    if data.get("removed_agents"):
-        line("warn", "将移除 " + "、".join(NAMES[k] for k in data["removed_agents"]))
-    if data.get("switch"):
-        line("info", "将替换现有安装")
+def _client_summary(data):
     groups = {}
     user = data.get("scope") == "global"
     active = data.get("hook_clients", [])
@@ -392,6 +385,7 @@ def preflight(data):
         if key not in active:
             feature = feature.replace(" + Hooks", "").replace(" + 插件", "")
         groups.setdefault(feature or "项目规则", []).append(NAMES[key])
+    print()
     table(
         [(label, "、".join(names)) for label, names in groups.items()], styles=("36",)
     )
@@ -406,10 +400,6 @@ def preflight(data):
         write("仅支持项目安装  " + "、".join(skipped), style="2")
     if absent:
         write(f"已跳过 {absent} 个未检测到的客户端", style="2")
-    for key in data.get("skipped_hooks", []):
-        line("warn", NAMES[key] + " 已禁用钩子，保留原设置")
-    if data.get("hook_warning"):
-        line("warn", data["hook_warning"])
     for key in active:
         if key in clients.NOTES and key not in {"opencode", "gemini", "cursor"}:
             line("info", NAMES[key] + " · " + clients.NOTES[key])
@@ -588,28 +578,109 @@ def _cli(cli):
         line("warn", "当前 PATH 找不到新版 warden，请使用上方路径。")
 
 
-def _installed(data, user):
-    count = len(data["changed"])
-    cli = data.get("cli")
-    updated = count or (cli and cli.get("action") == "已安装")
-    label = ("更新完成" if updated else "配置未更改") if data["upgrade"] else "安装完成"
-    summary = f"{label} · {len(data['agents'])} 个客户端"
-    if count:
-        summary += f" · 更新 {count} 个文件"
-    line("ok", summary)
-    if cli and (
-        cli.get("problem") or cli.get("not_in_path") or cli.get("action") != "已就绪"
+def _version(value):
+    return "本地构建" if value == "dev" else value
+
+
+def _install_label(data, preview=False):
+    cli = data.get("cli") or {}
+    only = data.get("status") == "cli-only"
+    existing = cli.get("existing") if only else data.get("upgrade")
+    previous = cli.get("previous_version") if only else data.get("previous_version")
+    current = _version(VERSION)
+    if not existing:
+        return ("将安装" if preview else "安装完成") + " · " + current
+    if previous and previous != VERSION:
+        action = "将覆盖安装" if preview else "覆盖安装完成"
+        return f"{action} · {_version(previous)} → {current}"
+    if data.get("replaced") or cli.get("action") in ("将安装", "已安装"):
+        return ("将覆盖安装" if preview else "覆盖安装完成") + " · " + current
+    if data.get("drift"):
+        return (
+            ("将覆盖已修改的文件" if preview else "已备份并覆盖修改") + " · " + current
+        )
+    if data.get("repaired"):
+        return ("将修复安装" if preview else "安装已修复") + " · " + current
+    if (
+        data.get("changed")
+        or data.get("added_agents")
+        or data.get("removed_agents")
+        or (
+            data.get("previous_hook_mode")
+            and data["previous_hook_mode"] != data["hook_mode"]
+        )
     ):
+        return ("将更新配置" if preview else "配置已更新") + " · " + current
+    if data.get("local_manifest"):
+        return ("将更新安装记录" if preview else "安装记录已更新") + " · " + current
+    return f"已安装 {current} · 无需更改"
+
+
+def _changes(data, preview):
+    for key, label in (("added_agents", "新增"), ("removed_agents", "移除")):
+        if data.get(key):
+            label = ("将" if preview else "已") + label
+            write(label + "  " + "、".join(NAMES[n] for n in data[key]), indent=4)
+    if data.get("shared_clients") and (preview or data.get("local_manifest")):
+        write(
+            "沿用共享 Skill  " + "、".join(NAMES[n] for n in data["shared_clients"]),
+            indent=4,
+        )
+    if data.get("repaired"):
+        write(
+            ("将补齐" if preview else "已补齐")
+            + f" {len(data['repaired'])} 个缺失文件",
+            indent=4,
+        )
+    if data.get("migrated") and len(data["migrated"]) > 1:
+        for place in data["migrated"]:
+            write(
+                ("将同步更新  " if preview else "已同步更新  ") + _path(place), indent=4
+            )
+    if not data.get("upgrade") or data.get("previous_hook_mode") != data["hook_mode"]:
+        text = {"off": "关闭", "inherit": "沿用全局设置", "on": "开启"}.get(
+            data["hook_mode"]
+        )
+        if text and (
+            data["hook_mode"] != "on" or data.get("upgrade") and data["hooks"]
+        ):
+            write("自动检查  " + text, indent=4)
+    for key in data.get("skipped_hooks", []):
+        line("warn", NAMES[key] + " 已禁用钩子，保留原设置")
+    if data.get("hook_warning"):
+        line("warn", data["hook_warning"])
+
+
+def install_preview(data, files=True):
+    line("info", _install_label(data, True) + f" · {len(data['agents'])} 个客户端")
+    _changes(data, True)
+    _client_summary(data)
+    if data.get("cli", {}).get("action") == "将安装":
+        _cli(data["cli"])
+    for rel in data.get("drift", []):
+        line("warn", "将备份并覆盖  " + rel)
+    if data["changed"]:
+        write(f"将修改 {len(data['changed'])} 个文件")
+        if files:
+            for file in data["changed"]:
+                write(file, indent=4)
+
+
+def _installed(data, user):
+    cli = data.get("cli")
+    line("ok", _install_label(data) + f" · {len(data['agents'])} 个客户端")
+    _changes(data, False)
+    if not data["upgrade"]:
+        _client_summary(data)
+    if cli and (cli.get("not_in_path") or not cli.get("existing")):
         _cli(cli)
     if data.get("backup"):
         write("备份  " + _path(data["backup"]), indent=4)
-    if data.get("hook_mode") == "inherit":
-        write("自动检查沿用全局设置。", indent=4)
-    elif not data.get("hooks"):
-        write("自动检查未启用。", indent=4)
-    if not data["upgrade"] and "codex" in data.get("hook_clients", []):
+    if "codex" in data["hook_clients"] and "codex" not in data.get(
+        "previous_hook_clients", []
+    ):
         write("Codex 如提示授权，请在 /hooks 中确认。", indent=4)
-    if updated and cli and not cli.get("problem") and not cli.get("not_in_path"):
+    if not data["upgrade"] and cli and not cli.get("not_in_path"):
         write(
             "查看状态  warden doctor" + (" --global" if user else ""),
             style="2",
@@ -631,7 +702,12 @@ def result(data, root, action):
     if status == "cli-only":
         cli = data["cli"]
         if not cli.get("problem"):
-            line("info" if cli["preview"] else "ok", "warden " + cli["action"])
+            label = (
+                "warden " + cli["action"]
+                if action == "uninstall"
+                else _install_label(data, cli["preview"])
+            )
+            line("info" if cli["preview"] else "ok", label)
         if action != "uninstall" or cli.get("problem"):
             _cli(cli)
         write("客户端配置未更改。", indent=4)
@@ -640,6 +716,8 @@ def result(data, root, action):
         line("info", "尚未安装。全局安装请运行 warden install --global。")
     elif status == "unavailable":
         line("warn", data["reason"])
+    elif status == "planned" and action == "install":
+        install_preview(data)
     elif status == "planned":
         line("info", f"预览 · 将修改 {len(data['changed'])} 个文件")
         if data.get("cli"):

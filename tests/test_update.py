@@ -10,14 +10,78 @@ import tempfile
 import unittest
 from argparse import Namespace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
+import adapters
 import command
 import terminal
 import updater
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD, NEW = "v0.1.9", "v0.1.10"
+
+
+class ReleaseLookup(unittest.TestCase):
+    def error(self, code):
+        return HTTPError(updater.LATEST, code, "gateway", {}, None)
+
+    def response(self, tag, url=None):
+        resp = MagicMock()
+        resp.__enter__.return_value = resp
+        resp.read.return_value = json.dumps({"tag_name": tag}).encode()
+        resp.geturl.return_value = url or updater.RELEASES + "tag/" + tag
+        return resp
+
+    def simulate(self, responses):
+        opener = MagicMock()
+        opener.open.side_effect = responses
+        for item in (
+            patch.object(updater, "build_opener", return_value=opener),
+            patch.object(updater.time, "sleep"),
+        ):
+            item.start()
+            self.addCleanup(item.stop)
+        return opener.open
+
+    def test_transient_504_retries_api(self):
+        call = self.simulate([self.error(504), self.response(NEW)])
+        self.assertEqual(updater.latest(), NEW)
+        self.assertEqual(
+            [c.args[0].full_url for c in call.call_args_list], [updater.LATEST] * 2
+        )
+
+    def test_repeated_504_uses_only_official_redirect(self):
+        page = self.response(NEW)
+        call = self.simulate([self.error(504), self.error(504), page])
+        self.assertEqual(updater.latest(), NEW)
+        req = call.call_args.args[0]
+        self.assertEqual(
+            (req.get_method(), req.full_url), ("HEAD", updater.RELEASES + "latest")
+        )
+        page.read.assert_not_called()
+
+    def test_fallback_rejects_other_repositories_and_non_release_tags(self):
+        for url in (
+            "https://github.com/other/repo/releases/tag/" + NEW,
+            updater.RELEASES + "tag/v1.2.3-rc.2",
+            updater.RELEASES + "tag/v1.2.3?x",
+        ):
+            with self.subTest(url=url):
+                call = self.simulate([self.error(403), self.response(NEW, url)])
+                with self.assertRaisesRegex(ValueError, "API HTTP 403"):
+                    updater.latest()
+                self.assertEqual(call.call_count, 2)
+
+    def test_dual_outage_and_download_errors_are_distinct(self):
+        self.simulate(
+            [self.error(504), self.error(504), TimeoutError(), TimeoutError()]
+        )
+        with self.assertRaisesRegex(ValueError, "API HTTP 504.*Release 页面 请求超时"):
+            updater.latest()
+        self.simulate([self.error(502), self.error(502)])
+        with self.assertRaisesRegex(ValueError, "SHA256SUMS.*HTTP 502"):
+            updater.download(NEW)
 
 
 class Update(unittest.TestCase):
@@ -147,6 +211,44 @@ class Update(unittest.TestCase):
         self.assertEqual(
             self.cli("doctor", "--project", str(other))["hook_mode"], "inherit"
         )
+
+    def test_upgrade_after_clients_started_sharing_a_skill(self):
+        self.cli("install", "-g", "--agents", "codex,claude,zcode,opencode")
+        target = self.home / adapters.SHARED_SKILL
+        manifest = adapters.manifest_path(self.home, True)
+        previous = json.loads(manifest.read_bytes())
+        previous.pop("version")
+        previous.pop("shared_skills")
+        manifest.write_text(json.dumps(previous))
+        links = []
+        for name in (".claude", ".zcode", ".config/opencode"):
+            link = self.home / name / "skills/java-warden"
+            link.rename(link.with_name("previous"))
+            link.symlink_to(
+                os.path.relpath(target.parent, link.parent), target_is_directory=True
+            )
+            links.append(link)
+        original = target.read_bytes()
+        self.assertEqual(self.cli("doctor", "-g")["status"], "installed")
+        preview = self.cli(
+            "install", "-g", "--agents", "codex", "--dry-run", entry=self.base / NEW
+        )
+        self.assertEqual(preview["previous_version"], OLD)
+        self.assertEqual(preview["shared_clients"], ["claude", "zcode", "opencode"])
+        self.assertEqual(json.loads(manifest.read_bytes()), previous)
+        self.assertEqual(self.before, self.entry.read_bytes())
+        self.assertEqual(self.update(yes=True)[0]["status"], "updated")
+        migrated = json.loads(manifest.read_bytes())
+        self.assertEqual(migrated["version"], NEW)
+        self.assertEqual(sum(rel.endswith("/SKILL.md") for rel in migrated["files"]), 1)
+        self.assertEqual(len(migrated["shared_skills"]), 3)
+        self.assertEqual(self.cli("install", "-g", "--agents", "claude")["changed"], [])
+        self.cli("uninstall", "-g", "--agents", "codex,opencode")
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(self.cli("doctor", "-g")["status"], "installed")
+        self.cli("uninstall", "-g")
+        self.assertFalse(target.exists())
+        self.assertTrue(all(link.is_symlink() for link in links))
 
     def test_conflict_in_last_project_aborts_entire_update(self):
         self.cli("install", "--agents", "codex")

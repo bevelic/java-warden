@@ -21,6 +21,8 @@
 
 运行 `warden update --check` 查询 GitHub 上的最新正式版，只获取版本信息。只有主动调用更新命令时才检查新版本。
 
+默认查询 [GitHub Releases API](https://api.github.com/repos/bevelic/java-warden/releases/latest)。遇到 HTTP 504 等临时错误时重试一次。接口仍不可用时，从[最新发布页](https://github.com/bevelic/java-warden/releases/latest)的跳转地址读取版本号。两个入口都失败时会分别报告原因并保留本机安装。
+
 运行 `warden update` 时，程序会列出更新范围。确认后，程序下载对应版本的安装包，核对 SHA-256 和版本号，再更新本机命令、已有全局配置和单独安装过的项目。未找到的项目目录会跳过。原客户端名单、自动检查开关和项目规则会保留。如果发现文件冲突，先解决冲突再重试。已安装的正式版不会降级。
 
 脚本可用 `warden update --check --json` 查询，或用 `warden update --yes --json` 确认安装。需要确认时，非交互调用和 JSON 模式返回 `confirmation_required`，退出码为 2。旧版本没有 `update` 命令时，先按原安装方式安装新版。
@@ -30,6 +32,12 @@
 - `warden install --global` 给当前用户接入所有已检测到的适用客户端。`warden install --global -i` 支持选择客户端、钩子和最终确认。`--no-hooks` 保留 Skill，`--dry-run` 只看计划。
 - `warden install --project . --hooks` 给一个可信项目添加指令和工具。新项目默认继承已有用户钩子，显式启用或关闭会覆盖对应客户端的用户钩子。`warden configure` 继续按工程保存策略。
 - `warden uninstall --global` 移除用户接入。`warden uninstall` 只移除当前项目接入。最后可用 `warden uninstall --cli-only` 移除命令。用户接入存在时不能单独删除命令。
+
+## 覆盖安装
+
+直接按原安装范围重跑安装命令，无需先卸载。安装器先检查文件和配置，有冲突时停止写入。升级会显示原版本和新版本，同版本只更新有变化的内容。缺失文件会自动补齐，手动修改过的文件先用 `--dry-run` 检查，再决定是否用 `--overwrite` 备份并覆盖。
+
+全局安装支持把各客户端的 `skills/java-warden` 目录链接到 `~/.agents/skills/java-warden`。多个客户端共用一份 Skill，安装器会保留链接。移除单个客户端时，其他已接入客户端仍需使用的文件会保留。项目目录、客户端根目录和单个文件上的符号链接不在此范围内。
 
 ## 只装命令，再选接入方式
 

@@ -378,6 +378,7 @@ def _install(root, args, packaged):
             ("预览 · " if args.dry_run else "")
             + ("全局安装" if args.user else "项目安装"),
             None if args.user else root,
+            show_version=False,
         )
     cli = launcher = None
     if packaged and not args.no_cli:
@@ -386,53 +387,41 @@ def _install(root, args, packaged):
             raise ValueError(cli["problem"])
         launcher = command.launcher_data()
 
-    def apply(dry, preview, overwrite):
-        return adapters.install(
+    def apply(dry, overwrite):
+        data = adapters.install(
             root,
             args.agents,
             args.hooks,
             dry,
             overwrite=overwrite,
-            preview=preview,
             user=args.user,
             launcher=launcher,
             replace_agents=args.replace_agents,
             inherit_hooks=args.inherit_hooks,
         )
+        if cli:
+            data["cli"] = cli
+            if args.user and cli.get("previous_version"):
+                data["previous_version"] = cli["previous_version"]
+        return data
 
     result = apply(
         args.dry_run or args.interactive,
-        None if args.json else terminal.preflight,
         args.overwrite or args.interactive,
     )
     if result["status"] == "unavailable":
         return result
-    if result.get("replaced") and not args.json:
-        terminal.line(
-            "info",
-            "将替换原有版本 · " + "、".join(result["migrated"])
-            if result["status"] == "planned"
-            else "原有版本已替换 · " + "、".join(result["migrated"]),
-        )
     if args.interactive and not args.dry_run:
-        for rel in result.get("drift", []):
-            terminal.line("warn", "将备份并覆盖 · " + rel)
-        if launcher:
-            terminal.line("info", "将更新命令 ~/.local/bin/warden")
-        if terminal.ask(
-            f"确认写入 {len(result['changed'])} 个文件？[y/N]"
-        ).lower() not in ("y", "yes"):
+        terminal.install_preview(result, files=False)
+        if terminal.ask("确认安装？[y/N]").lower() not in ("y", "yes", "是"):
             return None
-        result = apply(False, None, bool(result["drift"]) or args.overwrite)
-    if cli:
-        if not args.dry_run:
-            cli.update(
-                preview=False,
-                action="已就绪" if cli["action"] == "已就绪" else "已安装",
-                not_in_path=Path(command.shutil.which("warden") or ".")
-                != command.target(),
-            )
-        result["cli"] = cli
+        result = apply(False, bool(result["drift"]) or args.overwrite)
+    if cli and not args.dry_run:
+        cli.update(
+            preview=False,
+            action="已就绪" if cli["action"] == "已就绪" else "已安装",
+            not_in_path=not command.on_path(),
+        )
     if result["status"] == "installed":
         result["hook_events"] = adapters.doctor(root, args.user)["hook_events"]
     return result
@@ -555,7 +544,7 @@ def main():
             if remove and adapters.manifest_path(home, True).exists():
                 raise ValueError("全局钩子依赖命令，请先执行 warden uninstall --global")
             if not args.json:
-                terminal.header("用户命令")
+                terminal.header("用户命令", show_version=remove)
                 if root == home and not args.cli_only:
                     terminal.line("warn", "当前目录为主目录，仅安装 warden 命令。")
             cli = command.global_command(getattr(args, "dry_run", False), remove)

@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from http.client import HTTPException
 from pathlib import Path
@@ -18,7 +19,8 @@ import command
 import terminal
 
 LATEST = "https://api.github.com/repos/bevelic/java-warden/releases/latest"
-DOWNLOAD = "https://github.com/bevelic/java-warden/releases/download/"
+RELEASES = "https://github.com/bevelic/java-warden/releases/"
+DOWNLOAD = RELEASES + "download/"
 PACKAGE = "java-warden.pyz"
 # Earlier releases only have the standalone installer. They cannot preserve
 # registered installations when replacing a local build.
@@ -32,15 +34,41 @@ class HTTPSOnly(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class RequestFailed(ValueError):
+    pass
+
+
+def _request(url, limit=None):
+    headers = {"User-Agent": "Java-Warden/" + terminal.VERSION}
+    if url == LATEST:
+        headers["Accept"] = "application/vnd.github+json"
+    request = Request(url, headers=headers, method="HEAD" if limit is None else "GET")
+    opener = build_opener(HTTPSOnly)
+    timeout = 6 if url in (LATEST, RELEASES + "latest") else 20
+    for attempt in range(2):
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                if limit is None:
+                    return response.geturl()
+                return response.read(limit + 1)
+        except HTTPError as exc:
+            exc.close()
+            reason = f"HTTP {exc.code}"
+            if exc.code not in (408, 500, 502, 503, 504):
+                break
+        except (OSError, HTTPException) as exc:
+            reason = (
+                "请求超时"
+                if isinstance(getattr(exc, "reason", exc), TimeoutError)
+                else "连接失败"
+            )
+        if not attempt:
+            time.sleep(0.4)
+    raise RequestFailed(reason)
+
+
 def fetch(url, limit):
-    request = Request(url, headers={"User-Agent": "Java-Warden/" + terminal.VERSION})
-    try:
-        with build_opener(HTTPSOnly).open(request, timeout=20) as response:
-            data = response.read(limit + 1)
-    except HTTPError as exc:
-        raise ValueError(f"GitHub 请求失败（HTTP {exc.code}），请稍后重试。") from None
-    except (OSError, HTTPException):
-        raise ValueError("无法连接 GitHub，请检查网络后重试。") from None
+    data = _request(url, limit)
     if not data or len(data) > limit:
         raise ValueError("下载内容不完整或超出大小限制。")
     return data
@@ -58,6 +86,20 @@ def latest():
         tag = data["tag_name"]
         if data.get("draft") or data.get("prerelease"):
             raise KeyError
+    except RequestFailed as api_error:
+        # The public release redirect remains available during API outages
+        # and rate limits. Only accept a stable tag of this exact repository.
+        try:
+            location = _request(RELEASES + "latest")
+            prefix = RELEASES + "tag/"
+            if not location.startswith(prefix):
+                raise RequestFailed("跳转地址无效")
+            tag = location[len(prefix) :]
+            number(tag)
+        except ValueError as web_error:
+            raise ValueError(
+                f"查询版本失败（GitHub API {api_error}，Release 页面 {web_error}）。请检查网络后重试。"
+            ) from None
     except (KeyError, TypeError, json.JSONDecodeError, UnicodeError):
         raise ValueError("未找到可用的正式版，请稍后重试。") from None
     number(tag)
@@ -67,8 +109,15 @@ def latest():
 def download(tag):
     number(tag)
     url = DOWNLOAD + tag + "/"
-    checksums = fetch(url + "SHA256SUMS", 65536).splitlines()
-    data = fetch(url + PACKAGE, 16 * 1024 * 1024)
+    filename = "SHA256SUMS"
+    try:
+        checksums = fetch(url + filename, 65536).splitlines()
+        filename = PACKAGE
+        data = fetch(url + filename, 16 * 1024 * 1024)
+    except RequestFailed as exc:
+        raise ValueError(
+            f"从 GitHub 下载 {filename} 失败（{exc}）。请重试 warden update。"
+        ) from None
     digest = hashlib.sha256(data).hexdigest()
     if (digest + "  " + PACKAGE).encode() not in checksums:
         raise ValueError("安装包校验失败，未更改本机安装。")
