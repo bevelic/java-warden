@@ -308,7 +308,15 @@ Gradle 沿用旧结果而没有生成新报告时，Warden 最多追加一次针
 
 ## 规范覆盖范围
 
-[93 条检测规则](docs/07-rules.md)检查局部代码模式。[324 条手册复核提示](warden/handbook.tsv)按《Java 开发手册（黄山版）》整理，其中 63 条关联了局部模式检测。两组数字有重合。**手册条款等级与项目是否阻断分开判断。**
+Java Warden 在本地按改动选择检查和参考资料。三类内容各有用途，数量有重合。
+
+| 内容 | 什么时候用 |
+|---|---|
+| [93 条检测规则](docs/07-rules.md) | 比对新旧代码，定位可疑写法。按项目策略提示或阻断 |
+| [64 条实践指南](docs/07-rules.md#实践指南) | 按 11 个主题查设计取舍、边界用例和验证方法 |
+| [324 条手册复核提示](warden/handbook.tsv) | 按《Java 开发手册（黄山版）》的章节和强度检索，63 条关联局部检测 |
+
+`plan` 最多附两条相关提示，`verify` 最多附一条。阅读提示不会触发额外构建，也不会改变项目的阻断策略。
 
 | 场景 | 机器可以提示或拦截 | Agent 仍需核实 |
 |---|---|---|
@@ -326,13 +334,17 @@ Gradle 沿用旧结果而没有生成新报告时，Warden 最多追加一次针
 
 ```sh
 warden rules BigDecimal
+warden rules --topic security
+warden rules JW-SEC-02
 warden rules TEST.ASSERTION_REMOVED
 warden rules --contracts
 warden rules 并发 --strength 强制
 warden plan --focus api --focus security
 ```
 
-例如，`JAVA.MONEY.EQUALS` 会提醒 Agent 确认 `BigDecimal` 的比较语义。业务认为 `3.0` 和 `3.00` 等价时，可用 `a.compareTo(b) == 0`。若业务需要区分小数位数，改成数值比较反而会改变行为。
+例如，给资料更新接口增加 `@RequestBody` 时，`JW-SEC-02` 提醒 Agent 复核可写字段。可在正常请求里附加一个无权修改的属性，检查服务是否拒绝或忽略该值，再核对数据库中的原值。仅凭请求类的名称无法证明接口安全。
+
+`JAVA.MONEY.EQUALS` 会提醒 Agent 确认 `BigDecimal` 的比较语义。业务认为 `3.0` 和 `3.00` 等价时，可用 `a.compareTo(b) == 0`。若业务需要区分小数位数，改成数值比较反而会改变行为。
 
 `--focus` 可重复，支持 `architecture`、`java`、`build`、`api`、`query`、`database`、`logging`、`security`、`test`、`review`、`frontend`。它只调整本次复核提示。机器检查范围仍由实际变更和项目策略决定。
 

@@ -126,7 +126,35 @@
 
 比较允许重命名测试、调整空白、保留旧断言并增加边界，以及 `assertTrue(x)` 与 `assertEquals(true, x)` 等已知等价形式。自定义断言辅助方法、复杂链式断言和非局部测试重构需要独立复核。规则只处理可识别的语法变化，不能证明业务逻辑正确。
 
+## 实践指南
+
+[指南目录](../warden/guidance.tsv)记录编号、主题、标题、参考资料、复核动作、验证方法和关联线索。遇到版本、命名或框架差异，先核对项目实际契约。
+
+| 主题 | 代表问题 | 查询示例 |
+|---|---|---|
+| architecture | 重试是否导致重复写入，重构怎样回退 | `warden rules 幂等` |
+| java | 金额舍入、相等性、资源关闭和线程池容量 | `warden rules JW-JAVA-04` |
+| build | 父 POM 与 BOM 最终选中了哪个版本 | `warden rules JW-BUILD-01` |
+| api | 旧请求兼容性、状态码、媒体类型和分页 | `warden rules --topic api` |
+| query | 省略条件、含端点的区间和稳定排序 | `warden rules JW-QUERY-02` |
+| database | 未传字段、写入空值与默认值是否可区分 | `warden rules JW-DB-03` |
+| logging | 异常链、MDC 和最终输出是否泄露原值 | `warden rules MDC` |
+| security | 批量赋值、对象授权、Cookie 和 CORS | `warden rules JW-SEC-02` |
+| test | 目标方法是否执行，是否需要完整 Spring 上下文 | `warden rules JW-TEST-03` |
+| review | 评审依据、变更范围和合并冲突 | `warden rules --topic review` |
+| frontend | 异步请求、类型和组件样式的影响范围 | `warden rules --topic frontend` |
+
+`rules --json` 的 `guides` 返回匹配的指南，`handbook` 保留手册结果。`plan` 和 `verify` 的 `handbook` 只返回本次选中的编号和短提示。以 `JW-` 开头的是实践指南，以 `ALI-HS-` 开头的是手册条款。两种编号都仅供查阅。
+
+优先选择命中检测项关联的条款和指南，再结合指定主题、改动中的词语和文件名。匹配只是阅读线索，注释和同名方法也可能触发。选择器不发送源码，不执行项目脚本，缓存中只记录匹配到的指南编号。新增指南不增加编译或测试次数。
+
 ## 项目契约
+
+项目设置提供默认值，更具体的模块路径优先。工作区和暂存区使用相同的契约选择规则，暂存区不借用工作区的测试结果。
+
+- `single_lookup` 可选择 `get_required_find_optional`、`query_by_id_required_nullable_explicit`、`query_nullable` 或 `existing`。第二项表示按 ID 查询默认必有，可空例外须显式声明。方法调用不会单独触发查询声明检查。仅对可识别的直接返回空值等情况报告冲突，跨方法返回值需另验。
+- `null_update=presence_aware` 适合区分省略与显式清空的接口。核实请求绑定、持久化重载和数据库最终值。约定本身不会改变 ORM 行为。
+- `audit_time_fields` 对新表的常见时间列名检查冲突。复杂 DDL、字段完整性及存量迁移仍需核实。分支保护和历史重写等流程约定不授予操作权限。
 
 规则目录包含 13 类可显式选择的项目契约，覆盖时间字段、范围拼法、查询缺失语义、查询角色、查询参数、实体边界、空值更新、枚举与测试发现、任务权限、异常日志、保护分支、改动规模及历史重写。安装不会替项目选择这些约定。
 

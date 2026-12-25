@@ -908,7 +908,7 @@ def report(data):
         elif tests and tests["missing"] not in gaps:
             line("warn", tests["missing"])
     review = data["review"][: max(0, 5 - len(gaps))]
-    if state == "plan" or data.get("contracts") or review:
+    if state == "plan" or data.get("contracts") or review or data.get("handbook"):
         section("注意事项")
         for values in data.get("contracts", [])[:3]:
             write(
@@ -917,24 +917,41 @@ def report(data):
             )
         if state == "plan":
             write(data["guidance"])
-            for row in data.get("handbook", []):
-                write(row["ref"] + " · " + row["review"])
+        for row in data.get("handbook", []):
+            write(row["ref"] + " · " + row["review"])
         for text in dict.fromkeys(review):
             line("info", text)
     print()
 
 
-def rules(rows, extra, expand, query, detail=None):
+def rules(rows, extra, expand, query, detail=None, guides=()):
     header("规范查询")
-    if not rows and not extra and not detail:
+    if not rows and not extra and not detail and not guides:
         line("warn", "没有匹配结果，请换用章节名、规则编号或短关键字。")
         return
-    write(f"手册条款 {len(rows)} 条 · 其他规则 {len(extra)} 条")
+    write(
+        " · ".join(
+            f"{label} {len(items)} 条"
+            for label, items in (
+                ("实践指南", guides),
+                ("手册条款", rows),
+                ("其他规则", extra),
+            )
+            if items
+        )
+    )
     if not query and not expand:
         write("、".join(dict.fromkeys(row["chapter"] for row in rows)))
         print()
         write("示例  warden rules 并发 --strength 强制", style="36")
+        if guides:
+            write("      warden rules --topic security", style="36")
     else:
+        for item in guides if expand else guides[:4]:
+            section(f"{item['ref']}  {item['title']}")
+            write(item["review"], indent=4)
+            write("验证方法  " + item["validate"], indent=4)
+            write("参考  " + item["source"], indent=4, style="2")
         for item in rows if expand else rows[:8]:
             section(f"{item['ref']}  {item['chapter']} · {item['strength']}")
             write(item["review"], indent=4)
@@ -956,7 +973,7 @@ def rules(rows, extra, expand, query, detail=None):
             ],
             styles=("36",),
         )
-    if not expand and (len(rows) > 8 or len(extra) > 8):
+    if not expand and (len(rows) > 8 or len(extra) > 8 or len(guides) > 4):
         write("用 --all 展开，--json 获取完整数据。", style="2")
     print()
     write("强制检查项以项目设置为准。", style="2")

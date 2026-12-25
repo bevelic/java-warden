@@ -43,6 +43,14 @@ RISK = re.compile(
 GUARDS = {"TEST.DISABLED", "BUILD.TEST_BYPASS", "DB.DESTRUCTIVE_MIGRATION"}
 
 
+def runtime_hashes():
+    return {
+        p.name: ws.digest(p.read_bytes())
+        for p in Path(__file__).parent.iterdir()
+        if p.suffix in (".py", ".tsv") and p.is_file()
+    }
+
+
 def snapshot(root, baseline=None):
     index = {}
     base, files, errors = ws.scope(root, baseline, index)
@@ -52,11 +60,7 @@ def snapshot(root, baseline=None):
         token = files.get(name)
         if isinstance(token, list) and token[0] == entry["sha256"]:
             del files[name]
-    runtime = {
-        p.name: ws.digest(p.read_bytes())
-        for p in Path(__file__).parent.iterdir()
-        if p.suffix in (".py", ".tsv") and p.is_file()
-    }
+    runtime = runtime_hashes()
     env = {
         k: os.getenv(k)
         for k in (
@@ -91,12 +95,12 @@ def recent(record, key):
     return record.get("key") == key and 0 <= time.time() - record.get("time", 0) < 300
 
 
-def findings(path, old, new, profile):
+def findings(path, old, new, profile, contracts=None):
     """Subtract only identical findings on identical lines, with multiplicity."""
 
     def keys(text):
         lines = text.splitlines()
-        for issue in checks.check(path, text, profile):
+        for issue in checks.check(path, text, profile, contracts):
             number = issue["line"]
             line = lines[number - 1].strip() if 0 < number <= len(lines) else ""
             if issue["id"].startswith("JAVA.LOG.") and "(" in line:
@@ -226,9 +230,8 @@ def assess(root, snap, task=None):
     contracts = {}
     previous = load(root, "static-cache.json") if names else {}
     cache = {}
-    version = ws.identity(
-        {p.name: ws.digest(p.read_bytes()) for p in Path(__file__).parent.glob("*.py")}
-    )
+    version = ws.identity(runtime_hashes()) if names else None
+    matches = {}
     for name in names:
         token = files[name]
         local = registry.scoped_contracts(policy, name)
@@ -260,7 +263,9 @@ def assess(root, snap, task=None):
                 result["gaps"].append("无法读取契约目标 " + name)
         if token == "removed" and ws.kind(name) == "test":
             result["gaps"].append("测试被删除，需证明替代覆盖")
-        item_key = ws.identity([version, profile, name, ws.digest(old.encode()), token])
+        item_key = ws.identity(
+            [version, profile, local, name, ws.digest(old.encode()), token]
+        )
         item = previous.get(item_key)
         if not item:
             try:
@@ -271,9 +276,11 @@ def assess(root, snap, task=None):
             item = {
                 "public": builds.public_change(name, old, new),
                 "risky": token == "removed" or sensitive_change(name, old, new),
-                "issues": list(findings(name, old, new, profile)),
+                "issues": list(findings(name, old, new, profile, local)),
+                "matches": standards.cues(old, new),
             }
         cache[item_key] = item
+        matches.update(dict.fromkeys(item["matches"]))
         if item["public"]:
             public.append(name)
         risky |= item["risky"]
@@ -319,8 +326,8 @@ def assess(root, snap, task=None):
     result["topics"] = sorted(kinds)
     result["review"] = list(dict.fromkeys(result["review"]))
     suites = set(policy.get("require", [])) | {v.split(".")[0] for v in mandatory}
-    if planning_paths := list(files)[:64]:
-        result["_paths"] = planning_paths
+    result["_paths"] = names[:64]
+    result["_matches"] = list(matches)
     result["tests"] = builds.build_plan(
         root,
         files,
@@ -416,11 +423,7 @@ def cache_digest(root, base, files, policy, plan):
         )
         or k.startswith(("MAVEN_", "GRADLE_", "ORG_GRADLE_PROJECT_"))
     }
-    runtime = {
-        p.name: ws.digest(p.read_bytes())
-        for p in Path(__file__).parent.iterdir()
-        if p.suffix in (".py", ".tsv") and p.is_file()
-    }
+    runtime = runtime_hashes()
     return ws.identity([str(root), base, files, env, runtime, policy, plan])
 
 
@@ -570,15 +573,19 @@ def verify(
     if task is None and (intent or paths or expected):
         task = tasks.create(root, snap, intent or "verify", paths, expected)
     if staged:
-        return assess_staged(root, snap, planning)
+        return assess_staged(root, snap, planning, focus)
     key = snap[0]
     data = assess(root, snap, task)
     plan = data["tests"]
     hints = data.pop("_paths", [])
+    data["handbook"] = standards.selected(
+        focus,
+        paths=paths or hints,
+        issues=data["issues"],
+        matches=data.pop("_matches", ()),
+        limit=2 if planning else 1,
+    )
     if planning:
-        data["handbook"] = standards.selected(
-            focus, paths=paths or hints, issues=data["issues"]
-        )
         return data, outcome(data, True)
     if task and task["intent"] in tasks.READ_ONLY:
         data["tests"] = None
@@ -604,7 +611,9 @@ def verify(
                     data["cached"] = True
                     proof_at = current["time"]
                 elif not run:
-                    data["gaps"].append("尚未运行当前版本的测试。确认项目可信后执行 warden verify --run")
+                    data["gaps"].append(
+                        "尚未运行当前版本的测试。确认项目可信后执行 warden verify --run"
+                    )
                 else:
                     if key != snapshot(root, task["base"] if task else None)[0]:
                         data["gaps"].append("等待构建期间输入已改变")
@@ -660,7 +669,7 @@ def verify(
     return data, code
 
 
-def assess_staged(root, snap, planning):
+def assess_staged(root, snap, planning, focus=()):
     key, base, _, errors, policy = snap
     staged = ws.index_view(root)
     originals = ws.previous_many(root, base, staged)
@@ -680,8 +689,23 @@ def assess_staged(root, snap, planning):
         "tests": None,
         "coverage": [],
     }
+    applied = set()
+    matches = {}
+    targets = []
+    registry.scoped_contracts(policy)
     for name, content in staged.items():
-        for issue in findings(name, originals.get(name, ""), content, profile):
+        old = originals.get(name, "")
+        local = registry.scoped_contracts(policy, name)
+        if ws.kind(name) not in ("docs", "other"):
+            targets.append(name)
+            matches.update(dict.fromkeys(standards.cues(old, content)))
+            if local:
+                obligations, gaps = registry.obligations(local, name, old, content)
+                applied.update(obligations)
+                data["gaps"].extend(name + " · " + gap for gap in gaps)
+        for issue in findings(name, old, content, profile, local):
+            if issue["id"] in standards.REFERENCES:
+                issue["ref"] = standards.REFERENCES[issue["id"]]
             if issue["id"] in edition.BLOCK | set(policy.get("block", [])):
                 issue["level"] = "error"
             data["issues"].append(issue)
@@ -689,6 +713,23 @@ def assess_staged(root, snap, planning):
         {"id": k, "status": "static" if k not in ("other", "docs") else "uncovered"}
         for k in data["topics"]
     ]
+    for contract in sorted(applied):
+        cases = requirements(policy.get("proofs", {}).get(contract, []))
+        data["coverage"].append(
+            {
+                "id": "contract:" + contract,
+                "status": "required" if cases else "review",
+                "cases": cases,
+            }
+        )
+        data["review"].append(registry.CONTRACTS[contract]["review"])
+    data["handbook"] = standards.selected(
+        focus,
+        targets,
+        data["issues"],
+        matches,
+        limit=2 if planning else 1,
+    )
     if set(data["topics"]) - {"other", "docs"}:
         data["gaps"].append("仅检查暂存内容，尚未运行测试。")
     return data, outcome(data, planning, stale=snapshot(root)[0] != key)

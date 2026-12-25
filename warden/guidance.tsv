@@ -1,0 +1,64 @@
+JW-ARCH-01	architecture	模块职责与依赖方向	领域驱动设计实践、SOLID	让业务入口依赖稳定接口，避免实现细节跨模块传播。已有单一职责的模块无需再拆。	从变更处找一个真实调用方，确认能沿用旧接口和异常语义。	domainservice applicationservice package-info.java JAVA.ARCH.PERSISTENCE_BOUNDARY
+JW-ARCH-02	architecture	超时、退避与幂等	系统架构设计规范	给远程调用留出总超时预算。仅对可恢复且幂等的操作做有限重试，明确熔断后的业务结果。	模拟下游已写入但响应丢失，复查重试后只产生一次业务效果。	retryable retrytemplate backoff circuitbreaker idempotencykey readtimeout
+JW-ARCH-03	architecture	缓存失效	系统架构设计规范	缓存键包含真实数据范围，明确写入、过期与回源失败时能否返回旧值。	更新后读一次，再换租户读相同业务键，检查值与隔离范围。	cacheable cacheevict cacheput redisTemplate
+JW-ARCH-04	architecture	事务边界	系统架构设计规范、Java 开发手册	确定谁提交状态，跨库或消息操作明确失败补偿和重复投递语义。	在持久化与通知之间模拟失败，核对最终状态和补偿次数。	@transactional transactiontemplate aftercommit
+JW-ARCH-05	architecture	重构与替换	设计原则、代码整洁之道	替换实现时保留调用方依赖的前置条件、返回值和异常。重复变化时再提取抽象。	用同一组边界输入对照旧实现与新实现的可观察结果。	@override
+JW-ARCH-06	architecture	灰度与回退	系统架构设计规范	有兼容风险的重构先确定可比较的旧行为、放量条件与回退入口。小范围修改复用既有发布机制。	用相同输入比对新旧结果，核对回退后旧版本能否读取新数据。	featureflag rolloutswitch fallbackfactory
+JW-JAVA-01	java	命名与空值语义	Java 开发手册、Null 与空值设计	方法名应能区分读取、判断与写入。缺失值按接口表达，避免调用方再猜测空值含义。	核实已有调用方对空集合、缺失对象和业务错误的不同处理。	optional.ofnullable @nullable JAVA.API.NULL_OPTIONAL
+JW-JAVA-02	java	集合删除与视图	Java 开发手册、常见 Java 缺陷	遍历中按集合实现选择迭代器删除或筛选。子列表和视图可能共享原始数据。	检查相邻元素同时命中和修改后原集合是否仍符合预期。	.removeif( .sublist( .iterator( JAVA.COLLECTION.SUBLIST
+JW-JAVA-03	java	相等性与散列	Java 开发手册 · 集合处理	保持 equals 和 hashCode 一致，避免把参与比较的可变字段用作散列键。	用值相同的另一实例查询，再检查更新字段后的检索结果。	hashcode( equalsignorecase( objects.equals(
+JW-JAVA-04	java	线程池与背压	Java 开发手册 · 并发处理	结合下游容量限制并发和队列，明确拒绝、取消、关闭时谁负责处理未完成任务。	验证队列已满时调用者收到的结果，以及任务取消后的资源释放。	threadpoolexecutor executors.new completablefuture JAVA.CONCURRENCY.EXECUTORS
+JW-JAVA-05	java	十进制与舍入	Java 开发手册 · 面向对象编程	金额从精确输入构造 BigDecimal，明确比较是否包含精度以及在哪一步舍入。	对照 1.0 与 1.00，验证恰好在舍入边界的总额。	bigdecimal roundingmode JAVA.DECIMAL.CONSTRUCTOR JAVA.MONEY.EQUALS
+JW-JAVA-06	java	资源释放	常见 Java 缺陷、Oracle Java 安全编码指南	确定流和连接由谁关闭。局部持有的资源优先使用 try-with-resources，保留原始异常。	核对读取中途异常时连接归还情况，避免关闭调用方持有的流。	inputstream outputstream getconnection( autocloseable
+JW-JAVA-07	java	映射与枚举演进	MapStruct 使用指南、Java 开发手册	逐项核对新增字段的读写方向、默认值和敏感性。不要用枚举声明顺序替代稳定编码。	验证旧编码反序列化和新字段的双向映射，检查缺省值和未知值。	@mapping( @enumvalue unmappedtargetpolicy .ordinal()
+JW-JAVA-08	java	共享库兼容	Java 开发手册 · 二方库依赖	调整公共方法、常量、枚举或序列化类型前先找下游使用方。避免修改被旧消费者内联的语义。	对照一个实际消费者的编译与运行结果，再检查历史序列化数据。	serialversionuid @deprecated
+JW-BUILD-01	build	依赖版本与生效 POM	Maven 依赖机制、Help 与 Dependency 插件	先看父 POM、BOM、dependencyManagement 和激活的 profile，再决定在哪里改版本。	核对受影响模块的 effective-pom 和 dependency:tree，确认最终版本和引入路径。	<dependencymanagement> <dependency> <parent> <profiles> pom.xml BUILD.SNAPSHOT_DEPENDENCY
+JW-BUILD-02	build	依赖作用域与模块消费	Maven 依赖范围与多模块	按 compile、runtime、provided、test 的实际需要控制可见性，避免让下游依赖偶然传递的库。	只验证受影响模块及直接消费者的编译和运行类路径。	<scope> <exclusions> <modules> implementation( build.gradle
+JW-BUILD-03	build	格式与质量插件	Maven Checkstyle、SonarQube、Java 代码风格	沿用项目格式器和静态分析配置。核实 check 目标、绑定阶段和排除项，生成报告不代表检查通过。	确认本次源文件进入检查范围，且失败能反馈给构建。	checkstyle spotless sonarqube sonarlint .editorconfig
+JW-BUILD-04	build	资源过滤与打包	Maven Resources、Shade 与 Assembly	区分源码资源与过滤产物。打包时核对重复资源、服务声明与敏感配置的去向。	检查目标 JAR 的资源清单与入口，确认测试配置和本地凭据未随包发布。	<filtering> maven-shade-plugin maven-assembly-plugin maven-jar-plugin
+JW-BUILD-05	build	仓库与环境配置	Maven Settings 与 Help 插件	区分项目 POM、用户 settings、镜像与服务器凭据。共享日志前移除口令、令牌和私有仓库地址。	只核对受影响 profile、仓库标识及实际解析来源，避免输出完整环境配置。	<mirrors> <repositories> settings.xml effective-settings
+JW-BUILD-06	build	生命周期与检查入口	Maven 生命周期、插件目标	确认目标绑定在哪个阶段。直接执行插件目标可能缺少生成源码、测试资源或集成检查。	核对本次实际执行的目标、模块和测试报告，避免把本地验证扩展到制品发布。	<executions> <phase> <pluginmanagement> maven-failsafe-plugin
+JW-API-01	api	请求与响应兼容	RESTful API 设计指南、HTTP JSON API 规约	核对已发布字段的类型、必填性、默认值和错误结构，添加字段也要考虑旧客户端的严格解析。	用旧请求验证新服务，再用旧消费者读取新响应。	@jsonproperty @requestparam @restcontroller controller.java openapi.yaml
+JW-API-02	api	HTTP 方法与状态码	RESTful API 最佳实践、HTTP 状态码表	按真实副作用选方法。区分成功无正文、未认证、无权限、资源不存在和状态冲突。	检查状态码、响应体和客户端分支。204 响应不应携带正文。	@getmapping @postmapping @patchmapping @deletemapping responsestatus httpstatus
+JW-API-03	api	媒体类型与输入上限	OWASP REST 安全指南	限制允许的方法、Content-Type、请求体大小与上传类型，拒绝不支持的格式。	验证不支持的类型与超限请求会在写入前被拒绝，错误信息不含堆栈。	content-type multipartfile consumes= mediatype.
+JW-API-04	api	状态迁移与重复请求	OWASP REST 安全指南、RESTful 接口规范	按资源当前状态校验操作顺序。重试时绑定操作主体和请求语义，避免重复扣减。	分别核对跳步、重复提交和并发更新后的最终状态。	idempotency-key transitionto( if-match
+JW-API-05	api	时间字段传输	LocalDateTime、时区与夏令时	区分本地日期时间和确定时刻。沿用已发布的格式、精度与偏移量约定。	用旧客户端做一次序列化往返，检查跨日和毫秒是否丢失。	@jsonformat localdatetime datetimeformatter
+JW-API-06	api	资源链接与分页导航	REST 架构、Spring HATEOAS	已有链接式接口要保留关系名和地址生成规则，下一页链接应保留筛选条件。	核对首尾页关系和代理后的外部地址，确认无权操作的请求仍被服务端拒绝。	representationmodel entitymodel.of( pagedmodel hateoas
+JW-API-07	api	外部接口演进	GitHub REST API、Web API 设计指南	外部调用沿用约定的版本和分页方式。区分权限失败、限流与暂时故障，避免对永久错误重试。	模拟下一页、限流与超时，检查已有结果不丢失，且重试次数有界。	retry-after x-ratelimit api-version
+JW-QUERY-01	query	单条查询与集合语义	Java 开发手册 · 命名、空值设计	按调用方契约区分必有、可缺、空列表和访问被拒绝。保留既有查询动词和返回类型。	分别检验存在和不存在的结果，确保缺失不会被转换为无权限或系统异常。	queryservice.java repository.java JAVA.QUERY.GET_OPTIONAL JAVA.QUERY.COLLECTION_GET
+JW-QUERY-02	query	区间端点与空条件	接口设计、时区与夏令时	对齐请求、查询条件和数据库精度。区分省略、空集合、含端点和不含端点的条件。	选等于边界及刚越界的值，核对空列表会返回空结果还是省略条件。	.between( .greaterthan( .lessthan( query.java
+JW-QUERY-03	query	分页与排序	RESTful API 设计指南、OWASP SQL 注入防护	页大小要有上限，排序列和方向从服务端允许列表映射。相同排序值使用稳定的次序。	检查非法列名、并列记录跨页和末页数据，区分总数未知与零。	.orderby orderby( pageable sort.by( JAVA.DATA.REQUEST_SORT
+JW-QUERY-04	query	索引与执行计划	Java 开发手册 · 索引与 SQL	让索引顺序匹配真实筛选与排序。留意隐式转换、列上函数和批量查询中的重复访问。	用有代表性的数据分布核对执行计划、访问行数和结果顺序。	create_index mapper.xml explain( @select(
+JW-DB-01	database	兼容迁移	数据库开发规约、数据库设计规约	新增必填列前明确旧写入路径、存量回填和约束生效顺序。改名先安排兼容读取。	检查旧版本写入、存量行和回退后读取，避免用无业务含义的默认值填补。	alter_table add_column rename_column DB.REQUIRED_COLUMN_DEFAULT DB.DESTRUCTIVE_MIGRATION
+JW-DB-02	database	唯一约束与并发写入	数据库设计规约、Java 开发手册	明确业务唯一键是否包含租户和删除状态。应用层先查后写无法保证并发唯一性。	验证同一范围重复写入的冲突和不同范围的合法写入。	unique_key unique_index unique( unique_constraint
+JW-DB-03	database	未传、置空与默认值	MyBatis-Flex 更新指南、ORM 映射	根据字段是否出现决定是否更新。核对真实重载、批量更新策略与数据库默认值。	分别提交省略、显式 null 和有效值，读取最终行，包含批量中的非首行。	updateentity updateselective .updatebyid( JAVA.ORM.EXPLICIT_NULL JAVA.ORM.BATCH
+JW-DB-04	database	审计列与时区	Java 开发手册、创建时间字段与时区	沿用现有创建和修改列。区分 UTC 时刻与当地日期，确认连接时区和时间精度。	插入后再更新，核对创建值不变、修改值正确，并覆盖适用的夏令时切换点。	create_table gmt_create created_at create_time zoneid zoneddatetime
+JW-DB-05	database	数据范围与写入归属	数据库开发规约、OWASP REST 安全指南	统一列表、计数与导出的数据范围。新增和更新时从可信身份确定数据归属。	使用不同租户的同类记录检查读写，拒绝后核对受影响行数为零。	tenantid tenant_id tenantinterceptor
+JW-LOG-01	logging	敏感信息与最终输出	日志脱敏、SLF4J 用户手册	仅保留非敏感定位标识，检查参数、对象展开、键值和异常原因链。	用合成标记触发失败路径，核对控制台和落盘结果均不含原值。	logback log4j2 JAVA.LOG.SENSITIVE_ARGUMENT JAVA.LOG.DIRECT_SECRET JAVA.LOG.FLUENT_SECRET
+JW-LOG-02	logging	异常原因链与重复记录	异常规约、日志最佳实践	在能处理失败的边界记录一次，转换异常时保留原因链，响应中只返回可公开的信息。	核对错误码、可定位的栈和日志条数，避免多层记录同一失败。	.error( printstacktrace( getmessage() JAVA.EXCEPTION.EMPTY_CATCH
+JW-LOG-03	logging	MDC 传递与清理	SLF4J 用户手册、日志规约	线程复用时只传必要的请求标识，任务退出时恢复原上下文，异常路径也要清理。	连续在同一线程执行两个请求，检查第二次日志不含前一次标识。	mdc. threadcontext. taskdecorator
+JW-LOG-04	logging	日志参数与开销	SLF4J 用户手册	按日志门面使用占位符，昂贵参数按级别延迟求值，确保异常保留堆栈。	关闭对应级别时检查昂贵操作没有执行，开启后检查参数和堆栈。	.debug( .trace( .atdebug( JAVA.LOG.CONCATENATION
+JW-SEC-01	security	对象授权与拒绝路径	OWASP REST 安全指南	用服务端身份校验操作权限和资源归属。前端隐藏按钮或知道资源编号均不能授予权限。	同一资源分别以所有者和无权主体请求，核实拒绝后无数据或状态泄漏。	@preauthorize hasauthority( haspermission( authorizationmanager
+JW-SEC-02	security	批量赋值与字段白名单	OWASP 批量赋值防护	显式限制可写属性。role、owner、tenant 等受保护字段从可信上下文获取，嵌套对象同样检查。	在正常请求中附加一个受保护字段，核对请求被拒绝或字段被忽略且存储值未变。	@requestbody @modelattribute beanutils.copyproperties JAVA.API.ENTITY_BINDING
+JW-SEC-03	security	SQL 参数绑定	OWASP SQL 注入防护	数据值通过参数绑定传入，表名、列名和方向由服务端映射。预编译前拼接仍需复核。	查看实际生成的语句与绑定参数，确认包含引号的合法值仍作为一个参数。	.executequery( .preparestatement( .executeupdate( JAVA.SECURITY.SQL_CONCAT
+JW-SEC-04	security	会话与 Cookie	OWASP 会话管理指南	按站点上下文设置 Secure、HttpOnly 和 SameSite，登录或提权后轮换会话标识。	核对最终 Set-Cookie 头，并确认退出或轮换后的旧标识无法继续访问。	setcookie( sethttponly( samesite jsessionid sessionfixation
+JW-SEC-05	security	跨域与管理端点	OWASP REST 安全指南	CORS 只允许实际使用的来源、方法和请求头，携带凭据时核对精确来源。管理接口独立授权。	对照允许来源和未知来源的预检与真实请求，并验证未授权请求无法执行。	@crossorigin allowedorigins corsconfiguration actuator
+JW-SEC-06	security	限流与资源上限	OWASP REST 安全指南、Oracle Java 安全编码指南	对输入长度、批量条数、解压大小和外部调用设置有界预算，超限尽早拒绝。	选择恰好达到与略超限制的请求，核实超限时不会部分写入。	ratelimiter maxfilesize zipinputstream maxrequestsize
+JW-SEC-07	security	输出编码与 XSS	OWASP 跨站脚本防护	区分 HTML 文本、属性、URL 和脚本上下文。优先使用安全的文本接口，必要的富文本按允许列表净化。	检查含特殊字符的普通文本按原意显示，非预期标签不会成为页面元素。	innerhtml v-html dangerouslysetinnerhtml
+JW-SEC-08	security	令牌与信任边界	OWASP REST 安全指南、OAuth 2.0	由服务端校验令牌来源、受众和有效期。身份成立后仍需单独授权，日志不记录令牌原文。	分别验证过期、受众不符和权限不足的请求，核对拒绝结果和审计记录。	jwtdecoder bearerToken oauth2resourceserver @authenticationprincipal
+JW-SEC-09	security	反序列化边界	Oracle Java 安全编码指南	避免对不可信数据做原生对象反序列化。既有协议应限制可接受类型、对象深度和资源消耗。	确认合法历史输入仍能读取，未知类型和超限数据在产生副作用前被拒绝。	objectinputstream .readobject( objectinputfilter xmldecoder
+JW-SEC-10	security	文件与路径范围	Oracle Java 安全编码指南、Java 安全代码参考	按可信根目录限定文件访问。解析链接后再确认实际目标，区分文件标识和客户端提供的名称。	验证授权目录内的正常文件与越界目标。拒绝时不得创建或覆盖文件。	.getoriginalfilename( .torealpath( zipentry
+JW-SEC-11	security	传输与证书校验	OWASP REST 安全指南、TLS 协议	使用平台信任配置核对证书和主机名。区分开发环境临时证书与正式环境的信任范围。	确认正常证书可以连接，错误主机名或不可信证书会被拒绝。	trustmanager hostnameverifier sslcontext
+JW-TEST-01	test	最小有效回归	Java 开发手册 · 单元测试	先复用能区分正确与错误行为的现有断言。纯逻辑优先单测，集成边界才引入真实依赖。	确认目标用例实际执行，断言覆盖业务结果或副作用，避免只判断非空。	@test test.java tests.java spec.kt TEST.ASSERTION_REMOVED
+JW-TEST-02	test	Spring 测试范围	Spring Boot 测试、精简测试上下文	按要验证的行为选择普通单测、切片或完整应用。过滤器和事务接线须进入待验证的上下文。	核对目标 Bean 和拦截链实际生效，测试结束后数据不污染下一条用例。	@springboottest @contextconfiguration @webmvctest @datajpatest
+JW-TEST-03	test	测试发现与条件执行	JUnit 条件测试、Maven Surefire	检查命名、筛选表达式、运行条件和跳过设置。构建成功可能没有运行目标方法。	在本次报告核对用例名、执行数和跳过原因，必要时只补跑缺失用例。	@enabledif @disabled @parameterizedtest @enabledon skiptests surefire TEST.DISABLED BUILD.TEST_BYPASS
+JW-TEST-04	test	替身与真实行为	Spring Boot 测试、Java 开发手册	替身适合模拟边界失败。涉及持久化、授权或序列化时要区分模拟结果和实际实现。	检查断言能发现参数传错、少调一次或错误返回，必要时补一条窄范围集成验证。	@mockbean @mock @spybean @extendwith(
+JW-REVIEW-01	review	按行为审查差异	代码评审实践	从需求沿调用链检查异常、旧调用方和测试缺口。说明哪个输入会产生什么错误以及代码位置。	用最小反例核实结论，区分本次回归、存量问题和个人偏好。	pull_request_template
+JW-REVIEW-02	review	提交说明与拆分	Git 团队协作指南、提交信息规范	按可独立理解和回退的行为拆分提交。说明改动原因和影响，沿用仓库已有格式。	检查暂存差异与说明一致，排除无关格式化和用户原有改动。	commitlint commit-msg
+JW-REVIEW-03	review	分支保护与历史维护	Git 工作流程、Pro Git	依据实际保护规则选择合并方式。重写共享历史需要独立授权及恢复方案。	核对目标分支、远端引用与协作影响，评审阶段只读检查。	git-filter-repo
+JW-REVIEW-04	review	变更记录与文档	更新日志与文档规约	对用户可见的配置、默认值与兼容性变化要同步到用法和升级说明。	在支持的环境按文档核对命令、示例与链接，特别检查旧调用方式。	changelog.md
+JW-REVIEW-05	review	冲突解决与回归	IDEA 合并冲突处理、Git 协作指南	核对双方改动意图及目标分支。保留用户已有修改，避免用整份文件覆盖一方的独立调整。	检查合并后的关键方法、调用方和测试是否仍匹配，确认没有遗漏冲突标记。	<<<<<<<
+JW-WEB-01	frontend	类型与接口边界	TypeScript 与 HTTP JSON API 规约	以实际响应区分缺省、null 和空数组。先收窄未知输入，再交给组件渲染。	核对加载、空态和失败分支，按项目运行受影响范围的类型检查。	.tsx .ts .vue .jsx FRONTEND.EXPLICIT_ANY FRONTEND.TYPE_SUPPRESSION
+JW-WEB-02	frontend	组件样式范围	CSS 与 HTML 编码规约	优先使用组件作用域和主题变量，避免全局选择器改变无关页面或第三方组件。	同时打开目标组件和另一处复用页面，检查窄屏、焦点与禁用状态。	.css .scss .less :global( ::v-deep
+JW-WEB-03	frontend	异步请求与组件状态	React 与 JavaScript 编码规约	处理请求竞争与组件销毁。旧请求不应覆盖新筛选结果，失败后允许用户恢复。	让两次请求乱序完成，核对展示结果、加载状态和重试入口。	useeffect( abortcontroller onbeforeunmount .jsx .js
+JW-WEB-04	frontend	工程检查与协作	前端研发实践、Node.js 编码规约	沿用仓库锁文件、运行时版本和 lint 脚本。避免借业务修改升级工具或关闭检查。	核对变更文件确实被类型检查和 lint 包含，再验证受影响的交互路径。	eslint package.json tsconfig.json FRONTEND.DEBUGGER

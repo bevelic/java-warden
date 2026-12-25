@@ -30,6 +30,7 @@ FILES = (
     "kilo.js",
     "standards.py",
     "handbook.tsv",
+    "guidance.tsv",
     "adapters.py",
     "builds.py",
     "checks.py",
@@ -38,7 +39,7 @@ FILES = (
     "workspace.py",
     "SKILL.md",
 )
-TICKET = "r6NM2N6f1FtiWykMewBAiix4B/IxjEVQ9kWM5SvVXIOwaRNfAuZHnYXdjslrCjLVQ4dKeKSccQfiC6EZGvJ0s3NrLe6AczgBB17+dA=="
+TICKET = "YWTeQJ4zhyWNwwQsNaUeyAfF0h1g2tXw4dU0B3qaCr9Dm+cAqAtnOkVRpp2S0y+zU9bqAx2f45b/d5nERZtQjWklqr1pLtac3nNqbA=="
 # The built-in crypto implementation performs both key derivation and authenticated decryption.
 OPEN = r"""
 const { scryptSync, createDecipheriv } = require('node:crypto');

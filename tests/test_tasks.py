@@ -219,6 +219,50 @@ class TaskTests(unittest.TestCase):
         bad.write_text("class AccountService { Account getAccount(){return null;} }")
         self.assertIn("已约定 get", str(engine.verify(self.root)[0]["gaps"]))
 
+    def test_scoped_cache_and_index_guidance(self):
+        path = self.root / "api" / "PriceService.java"
+        path.parent.mkdir()
+        path.write_text("interface PriceService { Optional<Price> getPrice(); }")
+        self.git("add", "api")
+        policy = {
+            "profile": "layered",
+            "contracts": {"single_lookup": "get_required_find_optional"},
+        }
+        engine.save(self.root, "policy.json", policy)
+
+        def ids(**options):
+            return {
+                issue["id"]
+                for issue in engine.verify(self.root, **options)[0]["issues"]
+            }
+
+        for staged in (True, False):
+            self.assertIn("JAVA.QUERY.GET_OPTIONAL", ids(staged=staged))
+        policy["modules"] = [
+            {"path": "api", "contracts": {"single_lookup": "existing"}}
+        ]
+        engine.save(self.root, "policy.json", policy)
+        for staged in (True, False):
+            self.assertNotIn("JAVA.QUERY.GET_OPTIONAL", ids(staged=staged))
+        path.write_text("class PriceService { void save(@RequestBody User user){} }")
+        self.git("add", "api")
+        path.write_text("class PriceService { void clear(){MDC.clear();} }")
+        for planning in (False, True):
+            for staged, expected in ((False, "JW-LOG-03"), (True, "JW-SEC-02")):
+                data, _ = engine.verify(self.root, staged=staged, planning=planning)
+                self.assertEqual(data["handbook"][0]["ref"], expected)
+                self.assertLessEqual(len(data["handbook"]), 2 if planning else 1)
+                self.assertNotIn("@RequestBody", str(data["handbook"]))
+        path.write_text("class PriceService {Price getPrice(){return null;}}")
+        self.git("add", "api")
+        path.write_text("class PriceService {}")
+        policy["modules"] = []
+        engine.save(self.root, "policy.json", policy)
+        self.assertIn(
+            "已约定 get", str(engine.verify(self.root, staged=True)[0]["gaps"])
+        )
+        self.assertNotIn("已约定 get", str(engine.verify(self.root)[0]["gaps"]))
+
     def test_staged_version_independent(self):
         self.java.write_text('class Price { void f(){log.info("{}",password);} }')
         self.git("add", "Price.java")

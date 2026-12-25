@@ -1,8 +1,11 @@
 """Small, explainable changed-code signals. No handbook item is certified here."""
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
+from functools import lru_cache
 from pathlib import Path
+
+import edition
 
 
 def clause(number):
@@ -128,7 +131,7 @@ JAVA = {
     ),
     "JAVA.SECURITY.SQL_CONCAT": (
         "四-本章-3",
-        r"\.\s*(?:executeQuery|executeUpdate|prepareStatement)\s*\(\s*\+\s*\w",
+        r"\.\s*(?:executeQuery|executeUpdate|prepareStatement)\s*\(\s*(?:[\w.]+\s*)?\+\s*(?:\+\s*)?\w",
         "SQL 拼接外部值时须参数绑定，动态标识符由允许列表映射",
     ),
     "JAVA.SECURITY.REDIRECT": (
@@ -421,6 +424,43 @@ def _typed(code, emit, fields=None):
     return types
 
 
+def is_query_service(name, role):
+    name = name.removesuffix("Impl")
+    if role == "query":
+        return name.endswith("QueryService") and not name.endswith("DomainQueryService")
+    return name.endswith("DomainQueryService")
+
+
+AUDIT_FIELDS = {
+    "gmt": {"gmt_create", "gmt_modified"},
+    "time": {"create_time", "update_time"},
+    "at": {"created_at", "updated_at"},
+}
+
+
+def table_columns(table):
+    """Read plain top-level column definitions, excluding names, keys and expressions."""
+    columns = set()
+    start = None
+    depth = 0
+    for i, char in enumerate(table):
+        if char == "(":
+            depth += 1
+            if depth == 1:
+                start = i + 1
+        elif char in ",)" and depth:
+            if depth == 1:
+                m = re.match(r'\s*["\x60]?(\w+)["\x60]?\s+\w+', table[start:i])
+                if m:
+                    columns.add(m[1].lower())
+                start = i + 1
+            if char == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+    return columns
+
+
 def sql_mask(content):
     return re.sub(
         r"--[^\n]*|(?m:^[ \t]*#(?!\{)[^\n]*)|/\*[\s\S]*?\*/|'(?:''|[^'])*'",
@@ -523,49 +563,93 @@ def reviews(query="", strength=None):
     return items
 
 
-# One short supplementary review per requested topic, up to two per task.
-TOPICS = {
-    "architecture": "七-本章-7",
-    "java": "一-四-7",
-    "build": "六-二-7",
-    "api": "一-十-1",
-    "query": "五-二-4",
-    "database": "五-二-1",
-    "logging": "二-三-9",
-    "security": "四-本章-1",
-    "test": "三-本章-3",
-    "review": "七-本章-9",
-    "frontend": "一-十-6",
-}
+@lru_cache(maxsize=1)
+def _catalog():
+    text = Path(__file__).with_name("guidance.tsv").read_text(encoding="utf-8")
+    entries = {}
+    fields = ("ref", "topic", "title", "source", "review", "validate", "signals")
+    for line in (text + "\n" + getattr(edition, "GUIDANCE", "")).splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) != len(fields) or not all(parts) or parts[0] in entries:
+            raise ValueError("规范索引损坏，请重新安装 Java Warden。")
+        row = dict(zip(fields, parts))
+        row["signals"] = row["signals"].split()
+        entries[row["ref"]] = row
+    return entries
 
 
-def selected(topics, paths=(), issues=()):
-    """Prioritize actual findings. Path-aware callers avoid unrelated fixed prompts."""
-    issues = list(issues)
-    refs = list(
-        dict.fromkeys(
-            REFERENCES.get(x.get("id")) for x in issues if REFERENCES.get(x.get("id"))
+def guides(query="", topic=None):
+    key = query.strip().casefold()
+    return [
+        row
+        for row in _catalog().values()
+        if (not topic or row["topic"] == topic)
+        and (
+            not key
+            or any(
+                key in value.casefold()
+                for value in (
+                    row["ref"],
+                    row["title"],
+                    row["source"],
+                    row["review"],
+                    row["validate"],
+                    row["topic"],
+                    *row["signals"],
+                )
+            )
         )
+    ]
+
+
+def cues(before, after):
+    """The static cache stores only matching reference IDs, never the source text."""
+    delta = Counter(after.splitlines()) - Counter(before.splitlines())
+    if not delta:
+        return []
+    text = re.sub(r"\s+", "_", "\n".join(delta).casefold())
+    # Specific calls take precedence over broader signals such as @Test.
+    scores = {
+        ref: max(
+            (len(signal) for signal in row["signals"] if signal.casefold() in text),
+            default=0,
+        )
+        for ref, row in _catalog().items()
+    }
+    return sorted((ref for ref in scores if scores[ref]), key=scores.get, reverse=True)
+
+
+def selected(topics, paths=(), issues=(), matches=(), limit=2):
+    catalog = _catalog()
+    ids = {issue["id"] for issue in issues}
+    refs = list(
+        dict.fromkeys(REFERENCES[x["id"]] for x in issues if x["id"] in REFERENCES)
     )
-    if paths:
-        text = " ".join(str(p).lower() for p in paths)
-        relevant = []
-        for topic, signals in {
-            "security": ("security", "auth", "permission", "tenant"),
-            "logging": ("logging", "logback", "logger"),
-            "database": (".sql", "migration", "mapper.xml"),
-            "build": ("pom.xml", "gradle", "build."),
-            "test": ("/test/", "test.java", "test.kt", "spec."),
-            "api": ("controller", "request", "response", "dto."),
-            "query": ("query", "repository"),
-        }.items():
-            if topic in topics and any(signal in text for signal in signals):
-                relevant.append(topic)
-        refs.extend(clause(TOPICS[k]) for k in relevant)
-    else:
-        refs.extend(clause(TOPICS[k]) for k in dict.fromkeys(topics) if k in TOPICS)
-    refs = list(dict.fromkeys(refs))[:2]
+    linked = [ref for ref, row in catalog.items() if ids.intersection(row["signals"])]
+    names = [str(path).casefold() for path in paths]
+    hints = [
+        ref
+        for ref, row in catalog.items()
+        if any(
+            name.endswith(tuple(s.casefold() for s in row["signals"])) for name in names
+        )
+    ]
+    preferred = list(dict.fromkeys(ref for ref in (*matches, *hints) if ref in catalog))
+    chosen = {}
+    for topic in dict.fromkeys(topics):
+        candidates = [ref for ref in preferred if catalog[ref]["topic"] == topic]
+        if candidates:
+            chosen[topic] = candidates[0]
+        elif topic != "java" or not paths:
+            defaults = guides(topic=topic)
+            if defaults:
+                chosen[topic] = defaults[0]["ref"]
+    refs = list(dict.fromkeys([*refs, *linked, *chosen.values(), *preferred]))[:limit]
     if not refs:
         return []
-    entries = {r["ref"]: r["review"] for r in reviews() if r["ref"] in refs}
-    return [{"ref": ref, "review": entries[ref]} for ref in refs]
+    prompts = {ref: catalog[ref]["review"] for ref in refs if ref in catalog}
+    if len(prompts) != len(refs):
+        prompts.update({r["ref"]: r["review"] for r in reviews() if r["ref"] in refs})
+    return [{"ref": ref, "review": prompts[ref]} for ref in refs]

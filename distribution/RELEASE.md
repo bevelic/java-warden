@@ -1,8 +1,9 @@
-## Java Warden · 覆盖安装与更新修复
+## Java Warden · 按改动查规范
 
-- 修复全局安装遇到共享 Skill 目录链接时中断的问题。Claude Code、ZCode、OpenCode 等客户端可以继续共用 `~/.agents/skills/java-warden`，原有链接会保留。
-- 安装完成后显示版本变化、新增或移除的客户端、补齐的文件等实际改动。同版本且配置一致时，直接提示无需更改。
-- `warden update` 遇到 HTTP 504 等临时错误时会重试。GitHub API 仍不可用时，改从项目发布页查询版本。下载安装包后仍会校验版本与 SHA-256。
+- 新增 64 条实践指南，覆盖 11 个主题。用 `warden rules --topic security` 按主题筛选，或用 `warden rules JW-SEC-02` 查询可写字段的验证方法。
+- `plan` 最多显示两条相关提示，`verify` 最多显示一条。查询和提示不增加构建次数。
+- 普通检查和暂存检查都按文件应用项目与模块约定。修复表名误判为审计列、调用 getter 误触发查询约定，以及部分 SQL 拼接未提示的问题。
+- 保留共享 Skill 链接覆盖安装和 GitHub 查询临时失败时的重试与备用查询。
 
 ### 更新
 

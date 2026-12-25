@@ -223,8 +223,14 @@ def parser():
                 default="",
                 help="例如 BigDecimal、日志、SQL 或规则编号",
             )
-            p.add_argument(
-                "--strength", choices=("强制", "推荐", "参考"), help="只看所选条款强度"
+            filters = p.add_mutually_exclusive_group()
+            filters.add_argument(
+                "--strength",
+                choices=("强制", "推荐", "参考"),
+                help="按手册条款强度筛选",
+            )
+            filters.add_argument(
+                "--topic", choices=list(engine.FOCUS), help="按主题查看实践指南"
             )
             p.add_argument("--all", action="store_true", help="展开所有检索结果")
         if name in ("plan", "verify"):
@@ -570,12 +576,14 @@ def main():
             else:
                 terminal.contracts(registry.CONTRACTS)
             return 0
-        rows = standards.reviews(args.query, args.strength)
+        rows = [] if args.topic else standards.reviews(args.query, args.strength)
+        guides = [] if args.strength else standards.guides(args.query, args.topic)
         extra = sorted(
             r
             for r in checks.RULES
             if r not in standards.REFERENCES
             and not args.strength
+            and not args.topic
             and args.query.casefold() in r.casefold()
         )
         if args.json:
@@ -583,11 +591,15 @@ def main():
                 json.dumps(
                     {
                         "handbook": rows,
+                        "guides": guides,
                         "other_rules": extra,
                         "details": [
                             registry.rule(r)
                             for r in sorted(checks.RULES)
-                            if args.query and args.query.casefold() in r.casefold()
+                            if not args.topic
+                            and not args.strength
+                            and args.query
+                            and args.query.casefold() in r.casefold()
                         ],
                         "edition": clients.edition_name(),
                     },
@@ -597,10 +609,14 @@ def main():
         else:
             detail = (
                 registry.rule(args.query.upper())
-                if args.query.upper() in checks.RULES
+                if not args.topic
+                and not args.strength
+                and args.query.upper() in checks.RULES
                 else None
             )
-            terminal.rules(rows, extra, args.all, args.query, detail)
+            terminal.rules(
+                rows, extra, args.all, args.query or args.topic, detail, guides
+            )
         return 0
     if not user and args.action not in ("doctor", "uninstall"):
         if root in (home, Path(root.anchor)):

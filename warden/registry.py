@@ -20,8 +20,13 @@ CONTRACTS = {
     },
     "single_lookup": {
         "title": "单对象缺失语义",
-        "choices": ["get_required_find_optional", "query_nullable", "existing"],
-        "review": "分别验证存在与缺失，确定异常、空返回和调用方兼容",
+        "choices": [
+            "get_required_find_optional",
+            "query_by_id_required_nullable_explicit",
+            "query_nullable",
+            "existing",
+        ],
+        "review": "分别验证存在与缺失。按项目区分必有、允许空值与显式标注可空，保留调用方契约",
     },
     "query_service": {
         "title": "查询服务角色",
@@ -40,8 +45,8 @@ CONTRACTS = {
     },
     "null_update": {
         "title": "空值写入",
-        "choices": ["explicit_null", "ignore_null", "existing"],
-        "review": "核实 ORM 版本、实际重载及数据库最终值",
+        "choices": ["presence_aware", "explicit_null", "ignore_null", "existing"],
+        "review": "区分未传、显式置空与非空赋值，核实 ORM 重载及数据库最终值",
     },
     "enum_and_test_names": {
         "title": "枚举编码与测试发现",
@@ -178,8 +183,12 @@ def rule(identifier):
         or "核对项目实际契约及相关行为，该检测仅提供局部线索"
     )
     family = identifier.split(".")[0]
+    guides = [
+        row for row in standards.guides(identifier) if identifier in row["signals"]
+    ]
     return {
         "id": identifier,
+        "guides": [row["ref"] for row in guides],
         "reason": reason,
         "review": (clause or {}).get("review", reason),
         "ref": ref,
@@ -196,7 +205,9 @@ def rule(identifier):
         }.get(family, "项目文件"),
         "evidence": "静态信号。须结合适用条件、最终代码和行为验证，未命中不代表合规",
         "fix": "按本条原因修复本次引入的问题，保留既有行为与用户改动，禁止降低检查要求",
-        "validate": "选择能区分原错误与修复结果的最小回归。涉及权限、数据或日志时检查最终效果",
+        "validate": guides[0]["validate"]
+        if guides
+        else "选择能区分原错误与修复结果的最小回归。涉及权限、数据或日志时检查最终效果",
         "expires": "文件、规则版本、项目契约、构建输入或目标行为变化后重新验证",
     }
 
@@ -216,21 +227,18 @@ def obligations(settings, path, before, after):
     gaps = []
 
     def tables(sql):
-        sql = re.sub(r"(?s)'(?:''|[^'])*'|--[^\n]*|/\*.*?\*/", " ", sql)
-        return Counter(re.findall(r"(?i)\bcreate\s+table\b[^;]*", sql))
+        return Counter(
+            re.findall(r"(?i)\bcreate\s+table\b[^;]*", standards.sql_mask(sql))
+        )
 
     created = tables(after) - tables(before) if path.endswith(".sql") else {}
     if created:
         kinds.add("audit_time_fields")
         convention = settings.get("audit_time_fields")
-        groups = {
-            "gmt": {"gmt_create", "gmt_modified"},
-            "time": {"create_time", "update_time"},
-            "at": {"created_at", "updated_at"},
-        }
+        groups = standards.AUDIT_FIELDS
         if convention in groups:
-            identifiers = set(re.findall(r"[a-z_]+", " ".join(created).lower()))
-            if identifiers & (set().union(*groups.values()) - groups[convention]):
+            others = set().union(*groups.values()) - groups[convention]
+            if any(standards.table_columns(table) & others for table in created):
                 gaps.append("审计时间字段与所选项目契约 " + convention + " 冲突")
     if path.endswith((".java", ".kt")):
         if "Query" in path or "Request" in path:
@@ -244,15 +252,36 @@ def obligations(settings, path, before, after):
                 added,
             ):
                 gaps.append("范围字段拼法与所选项目契约 " + choice + " 冲突")
-        if re.search(r"\b(?:get|query|find)[A-Z]\w*\s*\(", added):
+
+        # Compare declarations, not call sites such as log.info(order.getStatus()).
+        def queries(text):
+            return Counter(
+                (" ".join(m[1].split()), " ".join((m[2] or "").split()))
+                for m in re.finditer(
+                    r"\b(?!(?:return|throw|new|yield)\b)(?:[\w.]+(?:<[^;{}()]+>)?|fun)\s+"
+                    r"((?:get|query|find)[A-Z]\w*\s*\([^;{}()]*\))"
+                    r"(?:\s+throws\s+[\w., ]+)?\s*(?:;|\{([^{}]*)\}|\{)",
+                    text,
+                )
+            )
+
+        previous, current = queries(old), queries(new)
+        changed = current - previous
+        if changed:
             kinds.update(("single_lookup", "query_parameters", "query_service"))
+
+        def returns_null(records):
+            return Counter(
+                signature
+                for signature, body in records.elements()
+                if signature.startswith("get")
+                and re.search(r"\breturn\s+null\s*;", body)
+            )
+
         if (
             "Service" in path
             and settings.get("single_lookup") == "get_required_find_optional"
-            and re.search(
-                r"\bget[A-Z]\w*\s*\([^(){};]*\)\s*\{[^{}]*\breturn\s+null\s*;", new
-            )
-            and "return null" in added
+            and returns_null(current) - returns_null(previous)
         ):
             gaps.append("已约定 get 必有，新增实现直接返回空值")
         if re.search(r"\b(?:update|insert|save)\w*\s*\(", added):

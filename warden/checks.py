@@ -66,12 +66,13 @@ def _mask(text, strings=True):
     return re.sub(pattern, replace, text)
 
 
-def check(path, content, profile="general"):
+def check(path, content, profile="general", contracts=None):
     """Return findings. Profiles are general, layered, modular. Unknowns fail explicitly."""
     if profile not in ("general", "layered", "modular"):
         raise ValueError("unknown profile")
     if not isinstance(content, str):
         raise TypeError("content must be text")
+    contracts = contracts or {}
     suffix = PurePath(path).suffix.lower()
     code = _mask(content)
     findings = []
@@ -92,7 +93,11 @@ def check(path, content, profile="general"):
             emit(rule, m.start(), message, level)
 
     if edition.PROTECTED:
-        edition.inspect(path, content, code, _mask(content, strings=False), emit)
+        args = path, content, code, _mask(content, strings=False), emit
+        if hasattr(edition, "inspect_scoped"):
+            edition.inspect_scoped(*args, contracts)
+        else:
+            edition.inspect(*args)
     if suffix in (".java", ".kt", ".kts"):
         if suffix == ".java":
             standards.java(
@@ -100,7 +105,7 @@ def check(path, content, profile="general"):
             )
         matches(
             "JAVA.API.ENTITY_BINDING",
-            r"@RequestBody(?:\s*\([^)]*\))?\s+(?:@Valid\s+)?[\w.]+Entity\s+\w+",
+            r"@RequestBody(?:\s*\([^)]*\))?\s+(?:@Valid\s+)?[\w.]+(?:Entity|DO)\s+\w+",
             "请求体直接绑定实体，请核实允许写入的字段和受保护属性，必要时使用独立请求对象",
         )
         matches(
@@ -204,9 +209,13 @@ def check(path, content, profile="general"):
                     m.start(),
                     "日志参数出现拼接，请优先使用占位符并检查是否包含敏感值",
                 )
-        if profile == "layered" and (
-            re.search(r"\b(?:interface|class)\s+\w+Service(?:Impl)?\b", code)
-            or not re.search(r"\b(?:class|interface|record)\b", code)
+        if (
+            profile == "layered"
+            and contracts.get("single_lookup") in (None, "get_required_find_optional")
+            and (
+                re.search(r"\b(?:interface|class)\s+\w+Service(?:Impl)?\b", code)
+                or not re.search(r"\b(?:class|interface|record)\b", code)
+            )
         ):
             matches(
                 "JAVA.QUERY.GET_OPTIONAL",
@@ -230,13 +239,20 @@ def check(path, content, profile="general"):
                         m.start(),
                         "当前分层模式限制服务角色，请按职责选择基础、领域读写或用例服务",
                     )
-                is_query = name.endswith("DomainQueryService")
+                role = contracts.get("query_service")
+                is_query = standards.is_query_service(name, role)
                 is_write = name.endswith("DomainService")
                 is_app = name.endswith("ApplicationService")
-                if is_query:
+                if role == "existing":
+                    forbidden = r"(?!)"
+                elif is_query:
                     forbidden = r"\b\w+DomainService\b"
                 elif is_write:
-                    forbidden = r"\b\w+DomainQueryService\b"
+                    forbidden = (
+                        r"\b\w+QueryService\b"
+                        if role == "query"
+                        else r"\b\w+DomainQueryService\b"
+                    )
                 else:
                     forbidden = r"(?!)"
                 for n in re.finditer(forbidden, body):

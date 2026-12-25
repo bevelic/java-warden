@@ -5,7 +5,7 @@ description: 在 Java 工程设计、实现、修复、评审或核验改动时�
 
 在工程根目录操作。只读咨询、设计讨论和评审直接回答，保留用户工作，不启动构建或修改。纯文档核对链接与示例。处理不可信项目时不要运行仓库脚本或其中的工具副本。
 
-1. 先读项目约定、邻近实现及调用方。准备改代码时，在可信工程运行 `python3 .java-warden/runtime/warden.py plan --intent develop --focus java`。若本轮钩子已给出 `--task`，追加该编号。保存返回的任务编号供本轮复验。按需改用最相关的一两个主题，如 api、query、security、logging、database、build。需要时用同一命令的 `rules` 查询命中项。
+1. 先读项目约定、邻近实现及调用方。准备改代码时，在可信工程运行 `python3 .java-warden/runtime/warden.py plan --intent develop --focus java`。钩子已给出 `--task` 时追加该编号，复验时沿用。按改动选择一两个主题，如 architecture、api、query、security、test、frontend。需要细节时用同一入口的 `rules JW-SEC-02` 查对应编号，或按关键字检索，避免整库加载。优先遵守已确认的模块契约。阅读提示不能代替测试证据。
 2. 区分已有改动和当前任务。并行开发时用重复的 `--path` 明确本次文件或模块，包含相关测试、调用方与配置。遇同段冲突不要覆盖。用户只要求核验已有修改时，直接运行 `verify`，可带本轮编号，不自行改代码。只核对暂存内容用 `verify --staged`。
 3. 小改复用能区分修复前后的断言。契约变化核实旧调用方。权限检查放行和拒绝，持久化核对实际行值，日志核对最终渲染。重要行为可重复指定 `--expect PriceTest.inclusive`，换成真实用例名。既有契约不明时保留实际行为。
 4. 交付前在可信且获准构建的工程运行 `python3 .java-warden/runtime/warden.py verify --run --task 任务编号`。若无编号，省略 `--task` 及其参数。未获构建授权就省略 `--run`。避免重复手跑全套。只依赖本轮最终代码的有效证据，不把程序退出成功当作需求达成。

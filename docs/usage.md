@@ -65,7 +65,9 @@ Windows 原生入口使用 `warden.cmd`，提供命令和 Skill。自动钩子�
 - 运行 `warden install` 调整客户端和项目配置时，使用本机已有版本。
 - 在 Git、Maven、Gradle 或已接入的项目子目录可向上定位根。多层仓库或没有常规构建入口时用 `--project` 指定根目录。安装器不会将主目录和文件系统根目录当作工程。
 - 默认以中文输出，交互终端自动着色。`NO_COLOR=1`、重定向和 `--json` 不带颜色。脚本读取结果请传 `--json`，交互模式和机器输出互斥。单独执行 `warden uninstall --cli-only` 删除用户命令，不影响工程配置。
-- `warden rules` 查看复核章节，`warden rules 并发 --strength 强制` 检索条款，`warden rules --all` 显示全部。`plan --focus` 按主题附带最多两条额外复核提示。检测器编号可用于 `--block`，手册编号仅用于查阅。
+- `warden rules` 查看目录，`warden rules 时区` 跨库检索，`warden rules --topic database` 只看数据库实践，`warden rules JW-DB-04` 查看具体做法和验证方法。`--all` 展开匹配项。
+- `warden rules 并发 --strength 强制` 只查手册。主题和手册强度属于不同的筛选范围，不能同时使用。只有检测规则编号可用于 `--block`。
+- `plan` 和 `verify` 根据检测结果、新增代码和文件名分别附最多两条和一条复核提示。`plan --focus` 可选主题。使用 `--staged` 时只从暂存内容选择提示，不运行构建。
 
 ## 从源码接入
 

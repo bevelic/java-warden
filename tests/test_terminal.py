@@ -136,6 +136,20 @@ class TerminalIntegration(unittest.TestCase):
             "install", "--agents", "codex,claude", "--hooks", *args, **kw
         )
 
+    def test_installed_guides_outside_checkout(self):
+        self.install()
+        runtime = self.project / ".java-warden/runtime/warden.py"
+        for entry in (self.bundle, runtime):
+            data = self.jsoncli("rules", "--topic", "security", executable=entry)
+            self.assertEqual({r["topic"] for r in data["guides"]}, {"security"})
+            self.assertFalse(data["handbook"] or data["other_rules"])
+            text = self.runcli("rules", "JW-SEC-02", executable=entry)
+            for term in ("批量赋值", "验证", "OWASP"):
+                self.assertIn(term, text)
+            data = self.jsoncli("rules", "--strength", "强制", executable=entry)
+            self.assertEqual(len(data["handbook"]), 192)
+            self.assertFalse(data["guides"])
+
     def test_default_commands_show_one_product(self):
         self.jsoncli("install", "--global", "--agents", "codex")
         for args in ((), ("install", "--help"), ("doctor", "--global")):
